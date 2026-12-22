@@ -1,0 +1,53 @@
+{% extends "admin/base_site.html" %}
+{% block extrahead %}{{ block.super }}{% include "admin/transfers/_transfer_styles.html" %}{% endblock %}
+{% block content %}
+<div class="tx">
+  <div class="tx-hero">
+    <div><h2><i class="fas fa-file-export"></i> Export {{ noun }}</h2>
+      <p>Runs in the background – queue it, keep working, download when it's ready.</p></div>
+    <a class="tx-btn" href="{{ history_url }}"><i class="fas fa-clock-rotate-left"></i> Job history</a>
+  </div>
+  <form method="post" action="?{{ querystring }}" id="exp">{% csrf_token %}
+    <div class="tx-grid tx-g2">
+      <div class="tx-grid">
+        <div class="tx-card"><h3>1 · What to export</h3>
+          <div class="tx-seg">
+            <label class="tx-opt"><input type="radio" name="scope" value="all" {% if default_scope == 'all' %}checked{% endif %}><b>All {{ noun }}</b><small>{{ counts.all }} rows</small></label>
+            <label class="tx-opt"><input type="radio" name="scope" value="filtered" {% if default_scope == 'filtered' %}checked{% endif %} {% if not has_filters %}disabled{% endif %}><b>Current filters</b><small>{% if has_filters %}{{ counts.filtered }} rows{% else %}no filter applied{% endif %}</small></label>
+            <label class="tx-opt"><input type="radio" name="scope" value="selected" {% if default_scope == 'selected' %}checked{% endif %} {% if not counts.selected %}disabled{% endif %}><b>Selected rows</b><small>{% if counts.selected %}{{ counts.selected }} rows{% else %}none selected{% endif %}</small></label>
+          </div>
+        </div>
+        <div class="tx-card"><h3>2 · Format</h3>
+          <div class="tx-seg">
+            {% for v, label in formats %}<label class="tx-opt"><input type="radio" name="file_format" value="{{ v }}" {% if forloop.first %}checked{% endif %}><b>{{ label }}</b>
+              <small>{% if v == 'xlsx' %}{% if config.can_import %}best for editing &amp; re-import{% else %}best for spreadsheets{% endif %}{% elif v == 'csv' %}universal, UTF-8{% else %}for developers / APIs{% endif %}</small></label>{% endfor %}
+          </div>
+        </div>
+        <div class="tx-card"><h3>3 · Columns <span style="float:right"><button type="button" class="tx-link" data-all="1">All</button> · <button type="button" class="tx-link" data-all="0">None</button></span></h3>
+          {% for title, cols in groups %}
+          <div class="tx-grp"><div><span>{{ title }}</span><button type="button" class="tx-link" data-grp>toggle</button></div>
+            <div class="tx-cols">{% for c in cols %}<label><input type="checkbox" name="fields" value="{{ c }}" checked> <span class="tx-code">{{ c }}</span></label>{% endfor %}</div></div>
+          {% endfor %}
+        </div>
+      </div>
+      <div><div class="tx-card tx-stick" style="position:sticky;top:4.5rem"><h3>Summary</h3>
+        <p id="sum" style="margin:.2rem 0 1rem"></p>
+        <div class="tx-note">Files are kept for a few days on the server, then removed automatically.{% if config.can_import %} Re-importing an export updates {{ noun }} matched by <span class="tx-code">{{ config.match_on }}</span>.{% endif %}</div>
+        <button class="tx-btn pri" style="width:100%" type="submit"><i class="fas fa-rocket"></i> Queue export</button>
+      </div></div>
+    </div>
+  </form>
+</div>
+<script>
+(function(){
+ var f=document.getElementById('exp'),counts={all:{{ counts.all }},filtered:{{ counts.filtered }},selected:{{ counts.selected }}};
+ function boxes(){return f.querySelectorAll('input[name=fields]')}
+ function sum(){var s=f.querySelector('input[name=scope]:checked'),fm=f.querySelector('input[name=file_format]:checked'),n=[].filter.call(boxes(),function(b){return b.checked}).length;
+  document.getElementById('sum').innerHTML='<b>'+(s?counts[s.value]:0)+'</b> rows · <b>'+n+'</b> of '+boxes().length+' columns · <b>'+(fm?fm.value.toUpperCase():'')+'</b>'}
+ f.addEventListener('change',sum);sum();
+ f.querySelectorAll('[data-all]').forEach(function(b){b.onclick=function(){boxes().forEach(function(x){x.checked=b.dataset.all==='1'});sum()}});
+ f.querySelectorAll('[data-grp]').forEach(function(b){b.onclick=function(){var bx=b.closest('.tx-grp').querySelectorAll('input'),on=![].every.call(bx,function(x){return x.checked});bx.forEach(function(x){x.checked=on});sum()}});
+ f.addEventListener('submit',function(e){if(![].some.call(boxes(),function(b){return b.checked})){e.preventDefault();alert('Pick at least one column.')}});
+})();
+</script>
+{% endblock %}

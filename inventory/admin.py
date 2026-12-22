@@ -41,8 +41,8 @@ class WarehouseAdmin(admin.ModelAdmin):
                 percentage = obj.capacity_percentage
                 color = 'green' if percentage < 70 else 'orange' if percentage < 90 else 'red'
                 return format_html(
-                    '<span style="color: {};">{:.1f}%</span>',
-                    color, percentage
+                    '<span style="color: {};">{}%</span>',
+                    color, f'{percentage:.1f}'
                 )
         except Exception:
             pass

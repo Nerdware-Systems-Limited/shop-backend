@@ -11,6 +11,9 @@ from django.utils import timezone
 from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db.models import Sum
+from django.db import connection
+from django.core.cache import cache
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase, APIClient
 from rest_framework import status
 from PIL import Image
@@ -282,27 +285,6 @@ class ProductTasksTest(TestCase):
         expired_new.refresh_from_db()
         self.assertFalse(expired_new.is_new_arrival)
     
-    def test_auto_approve_verified_reviews(self):
-        """Test auto-approving verified reviews"""
-        from .tasks import auto_approve_verified_reviews
-        
-        # Create verified review
-        review = Review.objects.create(
-            product=self.product,
-            customer=self.customer,
-            rating=4,
-            title='Good',
-            comment='Nice product',
-            is_verified_purchase=True,
-            is_approved=False
-        )
-        
-        result = auto_approve_verified_reviews()
-        
-        review.refresh_from_db()
-        self.assertTrue(review.is_approved)
-
-
 # ============================================================================
 # INTEGRATION TESTS
 # ============================================================================
@@ -866,7 +848,7 @@ class ReviewModelTest(TestCase):
         self.assertEqual(review.rating, 5)
         self.assertEqual(review.product, self.product)
         self.assertEqual(review.customer, self.customer)
-        self.assertFalse(review.is_approved)
+        self.assertTrue(review.is_approved)
     
     def test_review_unique_per_customer_product(self):
         """Test one review per customer per product"""
@@ -1588,43 +1570,6 @@ class ProductTasksTest(TestCase):
         scheduled.refresh_from_db()
         self.assertTrue(scheduled.is_active)
     
-    @patch('products.tasks.send_review_approval_notification.delay')
-    def test_auto_approve_verified_reviews(self, mock_notify):
-        """Test auto-approving verified reviews"""
-        from .tasks import auto_approve_verified_reviews
-        
-        review = Review.objects.create(
-            product=self.product,
-            customer=self.customer,
-            rating=4,
-            title='Good',
-            comment='Nice product',
-            is_verified_purchase=True,
-            is_approved=False
-        )
-        
-        result = auto_approve_verified_reviews()
-        
-        review.refresh_from_db()
-        self.assertTrue(review.is_approved)
-    
-    def test_cleanup_spam_reviews(self):
-        """Test cleaning up spam reviews"""
-        from .tasks import cleanup_spam_reviews
-        
-        Review.objects.create(
-            product=self.product,
-            customer=self.customer,
-            rating=1,
-            title='Bad',
-            comment='Bad',
-            is_approved=False
-        )
-        
-        result = cleanup_spam_reviews()
-        
-        self.assertIn('Cleaned up', result)
-    
     @patch('customers.utils.send_mail_to_admins')
     def test_generate_product_performance_report(self, mock_send_mail):
         """Test generating product performance report"""
@@ -1958,3 +1903,171 @@ class ProductEdgeCaseTest(TestCase):
         
         with self.assertRaises(ValidationError):
             invalid_review.full_clean()
+
+
+class ProductPublicExposureTest(APITestCase):
+    """Internal fields stay staff-only; unknown slugs are 404, not some other product"""
+
+    def setUp(self):
+        category = Category.objects.create(name='Exposure Category')
+        brand = Brand.objects.create(name='Exposure Brand')
+        self.first, self.second = [
+            Product.objects.create(
+                name=name, sku=sku, category=category, brand=brand, description='d',
+                price=Decimal('100.00'), cost_price=Decimal('80.00'), stock_quantity=5,
+            )
+            for name, sku in (('Acme Audio Amplifier One', 'EXP-1'), ('Acme Audio Speaker Two', 'EXP-2'))
+        ]
+        user = User.objects.create_user(username='reviewer', email='reviewer@example.com', password='x')
+        customer, _ = Customer.objects.get_or_create(user=user)
+        Review.objects.create(
+            product=self.first, customer=customer, rating=5, title='t', comment='c', is_approved=True
+        )
+        self.staff = User.objects.create_user(username='boss', password='x', is_staff=True)
+
+    def get(self, slug):
+        return self.client.get(f'/api/products/{slug}/')
+
+    def test_public_detail_hides_internal_fields(self):
+        data = self.get(self.first.slug).data
+        self.assertNotIn('cost_price', data)
+        self.assertNotIn('customer_email', data['reviews'][0])
+        self.assertEqual(set(data['warehouse_stock_summary'] or {'warehouse_count': 0}), {'warehouse_count'})
+        self.assertNotIn('customer_email', self.client.get('/api/reviews/').data['results'][0])
+
+    def test_staff_still_sees_internal_fields(self):
+        self.client.force_authenticate(self.staff)
+        data = self.get(self.first.slug).data
+        self.assertEqual(data['cost_price'], '80.00')
+        self.assertEqual(data['reviews'][0]['customer_email'], 'reviewer@example.com')
+
+    def test_vague_or_ambiguous_slug_is_404(self):
+        for slug in ('a', 'acme', 'acme-audio', 'acme-qqqq', 'acme-audio-qqqq', 'amplifier-one'):
+            self.assertEqual(self.get(slug).status_code, 404, slug)
+
+    def test_unique_truncated_or_extended_slug_resolves(self):
+        for slug in ('acme-audio-amp', f'{self.first.slug}-old-suffix'):
+            self.assertEqual(self.get(slug).data['slug'], self.first.slug, slug)
+
+    def test_partial_slug_cannot_delete(self):
+        self.client.force_authenticate(self.staff)
+        response = self.client.delete('/api/products/acme-audio-amp/')
+        self.assertEqual(response.status_code, 404)
+        self.first.refresh_from_db()
+        self.assertTrue(self.first.is_active)
+
+
+class CatalogueQueryCountTest(APITestCase):
+    """Category and brand lists must not run extra queries per row"""
+
+    def add(self, n):
+        parent = Category.objects.create(name=f'Parent {n}')
+        child = Category.objects.create(name=f'Child {n}', parent=parent)
+        brand = Brand.objects.create(name=f'Brand {n}')
+        for i, active in enumerate((True, False)):
+            Product.objects.create(
+                name=f'Item {n} {i}', sku=f'QC-{n}-{i}', category=child, brand=brand,
+                description='d', price=Decimal('10.00'), is_active=active,
+            )
+
+    def fetch(self, url):
+        cache.clear()
+        with CaptureQueriesContext(connection) as queries:
+            results = self.client.get(url).data['results']
+        return len(queries), {row['name']: row for row in results}
+
+    def test_query_count_does_not_grow_with_rows(self):
+        self.add(1)
+        before = [self.fetch(url)[0] for url in ('/api/categories/', '/api/brands/')]
+        self.add(2)
+        self.add(3)
+        (category_queries, categories), (brand_queries, brands) = [
+            self.fetch(url) for url in ('/api/categories/', '/api/brands/')
+        ]
+        self.assertEqual([category_queries, brand_queries], before)
+        self.assertEqual(categories['Child 2']['product_count'], 1)
+        self.assertEqual([c['name'] for c in categories['Parent 2']['children']], ['Child 2'])
+        self.assertEqual(categories['Parent 2']['product_count'], 0)
+        self.assertEqual(brands['Brand 2']['product_count'], 1)
+
+
+class ProductDetailQueryCountTest(APITestCase):
+    """Related products and reviews must not add queries per row"""
+
+    def add(self, n):
+        product = Product.objects.create(
+            name=f'Detail Item {n}', sku=f'DQ-{n}', category=self.category, brand=self.brand,
+            description='d', price=Decimal('10.00'),
+        )
+        ProductImage.objects.create(product=product, image=f'{n}.jpg', is_primary=True)
+        return product
+
+    def add_review(self, n):
+        user = User.objects.create_user(username=f'dq{n}', password='x')
+        customer, _ = Customer.objects.get_or_create(user=user)
+        Review.objects.create(
+            product=self.product, customer=customer, rating=4, title='t', comment='c', is_approved=True
+        )
+
+    def fetch(self):
+        with CaptureQueriesContext(connection) as queries:
+            data = self.client.get(f'/api/products/{self.product.slug}/').data
+        return len(queries), data
+
+    def test_query_count_does_not_grow_with_rows(self):
+        self.category = Category.objects.create(name='Detail Category')
+        self.brand = Brand.objects.create(name='Detail Brand')
+        self.product = self.add(0)
+        self.add(1)
+        self.add_review(1)
+        before = self.fetch()[0]
+        for n in (2, 3, 4):
+            self.add(n)
+            self.add_review(n)
+        count, data = self.fetch()
+        self.assertEqual(count, before)
+        self.assertEqual(len(data['reviews']), 4)
+        self.assertEqual(len(data['related_products']), 4)
+        for row in data['related_products']:
+            self.assertEqual(row['brand_name'], 'Detail Brand')
+            self.assertTrue(row['primary_image'].endswith('.jpg'))
+
+    def test_related_products_report_approved_ratings_only(self):
+        self.category = Category.objects.create(name='Rating Category')
+        self.brand = Brand.objects.create(name='Rating Brand')
+        viewed, rated = self.add(0), self.add(1)
+        self.product = rated
+        for n, (rating, approved) in enumerate(((5, True), (4, True), (1, False))):
+            self.add_review(n)
+            Review.objects.filter(customer__user__username=f'dq{n}').update(rating=rating, is_approved=approved)
+        self.product = viewed
+        for url in (f'/api/products/{viewed.slug}/', f'/api/products/{viewed.slug}/related/'):
+            data = self.client.get(url).data
+            row = (data['related_products'] if isinstance(data, dict) else data)[0]
+            self.assertEqual((float(row['average_rating']), row['review_count']), (4.5, 2), url)
+
+
+class ReviewModerationTest(APITestCase):
+    """Reviews are public as soon as they are posted; an admin can hide them"""
+
+    def test_new_review_is_visible_until_hidden(self):
+        product = Product.objects.create(
+            name='Moderated Item', sku='MOD-1', description='d', price=Decimal('10.00'),
+            category=Category.objects.create(name='Mod Category'), brand=Brand.objects.create(name='Mod Brand'),
+        )
+        user = User.objects.create_user(username='poster', password='x')
+        Customer.objects.get_or_create(user=user)
+        self.client.force_authenticate(user)
+        response = self.client.post(
+            '/api/reviews/', {'product': product.pk, 'rating': 2, 'title': 't', 'comment': 'c'}, format='json'
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertTrue(response.data['is_approved'])
+        url = f'/api/products/{product.slug}/'
+        self.assertEqual(len(self.client.get(url).data['reviews']), 1)
+
+        Review.objects.update(is_approved=False)
+        data = self.client.get(url).data
+        self.assertEqual((data['reviews'], data['review_count']), ([], 0))
+        self.assertEqual(self.client.get('/api/reviews/').data['results'], [])
+

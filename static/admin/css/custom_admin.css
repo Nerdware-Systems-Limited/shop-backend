@@ -1,0 +1,311 @@
+/* =====================================================================================
+   SoundWave admin theme (Jazzmin 3 / Bootstrap 5.3)
+   Layout of this file:  1 tokens · 2 login/modals · 3 sidebar · 4 dashboard
+                         5 changelist (filters, actions, table) · 6 forms · 7 small screens
+   Colours come from --sw-* tokens, which fall back to Bootstrap's --bs-* variables, so the
+   whole thing follows light/dark mode (data-bs-theme) without hard-coded #fff / #333.
+   ===================================================================================== */
+
+/* Login page icons: Jazzmin's bundled Font Awesome is served from S3, which sends no CORS headers, so
+   browsers refuse its web font. The CDN copy loads fine (also the only Font Awesome 6 include). */
+@import url("https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css");
+
+/* ---------- 1. Tokens ---------- */
+:root {
+    --sw-accent: #10b981;
+    --sw-accent-strong: #059669;
+    --sw-accent-soft: rgba(16, 185, 129, .12);
+    --sw-surface: var(--bs-body-bg, #fff);
+    --sw-surface-2: var(--bs-tertiary-bg, #f8f9fa);
+    --sw-border: var(--bs-border-color, #e5e7eb);
+    --sw-text: var(--bs-body-color, #212529);
+    --sw-muted: var(--bs-secondary-color, #6b7280);
+    --sw-radius: .75rem;
+    --sw-radius-sm: .5rem;
+    --sw-shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+    --sw-focus: 0 0 0 .2rem rgba(16, 185, 129, .25);
+    --sw-cell-y: .65rem;     /* table density: toggled by custom_admin.js (html.sw-compact) */
+}
+html.sw-compact { --sw-cell-y: .3rem; }
+
+a { text-underline-offset: 2px; }
+.app-main a:not(.btn):not(.nav-link):not(.dropdown-item) { color: var(--sw-accent-strong); }
+.app-main a:not(.btn):not(.nav-link):not(.dropdown-item):hover { color: var(--sw-accent); }
+
+/* ---------- 2. Login + modals (unchanged behaviour) ---------- */
+.related-modal-iframe,
+iframe.related-iframe {
+    width: 100%;
+    height: 80vh;
+    min-height: 500px;
+    border: none;
+    display: block;
+}
+.modal-wide .modal-body { padding: 0; height: 80vh; overflow: hidden; }
+.modal-wide .modal-dialog { max-width: 90vw; width: 90vw; margin: 2vh auto; }
+
+/* Login page: the wordmark is 931px wide, keep it inside the login box */
+.login-logo img { max-width: 260px; width: 100%; height: auto; }
+
+/* ---------- 3. Sidebar ---------- */
+.app-sidebar .nav-header {
+    font-size: .68rem;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, .45);
+    padding: 1rem 1rem .35rem;
+    white-space: normal;          /* "Authentication and Authorization" used to be cut off */
+    line-height: 1.25;
+}
+.app-sidebar .nav-link {
+    border-radius: var(--sw-radius-sm);
+    margin: 1px .5rem;
+    width: auto;
+    transition: background-color .15s ease;
+}
+.app-sidebar .nav-link p { white-space: normal; line-height: 1.25; }
+.app-sidebar .nav-link.active {
+    background-color: var(--sw-accent-soft) !important;
+    color: #fff !important;
+    box-shadow: inset 3px 0 0 var(--sw-accent);
+}
+.app-sidebar .nav-icon { width: 1.5rem; text-align: center; opacity: .9; }
+
+/* ---------- 4. Dashboard ---------- */
+.sw-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+.sw-kpi {
+    display: flex;
+    align-items: center;
+    gap: .9rem;
+    padding: 1rem 1.1rem;
+    background: var(--sw-surface);
+    border: 1px solid var(--sw-border);
+    border-radius: var(--sw-radius);
+    box-shadow: var(--sw-shadow);
+    color: var(--sw-text) !important;
+    text-decoration: none;
+    transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+a.sw-kpi:hover { transform: translateY(-2px); border-color: var(--sw-accent); text-decoration: none; }
+.sw-kpi__icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: .65rem;
+    background: var(--sw-accent-soft);
+    color: var(--sw-accent-strong);
+    font-size: 1.15rem;
+}
+.sw-kpi--orders .sw-kpi__icon   { background: rgba(59, 130, 246, .12); color: #2563eb; }
+.sw-kpi--products .sw-kpi__icon { background: rgba(168, 85, 247, .12); color: #7c3aed; }
+.sw-kpi--revenue .sw-kpi__icon  { background: rgba(245, 158, 11, .14); color: #b45309; }
+.sw-kpi__body { display: flex; flex-direction: column; min-width: 0; }
+.sw-kpi__label { font-size: .78rem; color: var(--sw-muted); text-transform: uppercase; letter-spacing: .04em; }
+.sw-kpi__value { font-size: 1.55rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.sw-kpi__value small { font-size: .8rem; font-weight: 600; color: var(--sw-muted); margin-right: .15rem; }
+
+.sw-panel {
+    background: var(--sw-surface);
+    border: 1px solid var(--sw-border);
+    border-radius: var(--sw-radius);
+    box-shadow: var(--sw-shadow);
+    margin-bottom: 1.25rem;
+    overflow: hidden;
+}
+.sw-panel__head { padding: .85rem 1.1rem; border-bottom: 1px solid var(--sw-border); }
+.sw-panel__head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+.sw-panel__head small { color: var(--sw-muted); font-weight: 500; }
+.sw-chart { height: 300px; padding: .5rem; width: 100%; min-width: 0; overflow: hidden; }
+
+/* App cards below the KPIs (Jazzmin's stock index) */
+.app-main .card { border-radius: var(--sw-radius); border-color: var(--sw-border); box-shadow: var(--sw-shadow); }
+.app-main .card > .card-header { background: transparent; border-bottom: 1px solid var(--sw-border); }
+.app-main .card-title { font-size: 1rem; font-weight: 600; }
+
+/* ---------- 5. Changelist ---------- */
+/* 5a. Filters + search + toolbar: one card instead of a ragged pile of selects */
+#change-list-filters { padding-bottom: .75rem !important; }
+#change-list-filters > .d-flex {
+    padding: .65rem .75rem;
+    background: var(--sw-surface-2);
+    border: 1px solid var(--sw-border);
+    border-radius: var(--sw-radius);
+    row-gap: .6rem !important;
+}
+#changelist-search .form-group { margin: 0; }
+#changelist-search select.form-control,
+#changelist-search select.form-select { width: auto; min-width: 8.5rem; max-width: 14rem; border-radius: var(--sw-radius-sm); }
+#changelist-search input[type="text"],
+#changelist-search input[type="search"] { border-radius: var(--sw-radius-sm); min-width: 14rem; }
+ul.object-tools { list-style: none; padding: 0; margin: 0 0 0 auto; }
+ul.object-tools .btn-group { float: none !important; }
+#change-list-date-hierarchy { padding-bottom: .75rem !important; }
+.change-list-actions { align-items: center; }
+
+/* 5c. Bulk action bar */
+#changelist .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    padding: .5rem .75rem;
+    margin-bottom: .75rem;
+    background: var(--sw-surface-2);
+    border: 1px solid var(--sw-border);
+    border-radius: var(--sw-radius);
+}
+#changelist .actions .action-counter { color: var(--sw-muted); font-size: .85rem; }
+
+/* 5d. The table */
+#changelist .card { overflow: hidden; }
+#changelist .card-body.table-responsive { padding: 0; max-height: 72vh; overflow: auto; }  /* scrolls inside, header stays */
+#result_list {
+    margin: 0;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-variant-numeric: tabular-nums;
+}
+#result_list thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--sw-surface-2);
+    border-bottom: 1px solid var(--sw-border);
+    font-size: .72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--sw-muted);
+    white-space: nowrap;
+    padding: .6rem .75rem;
+    vertical-align: middle;
+}
+#result_list thead th a { color: var(--sw-muted) !important; text-decoration: none; }
+#result_list thead th.sorted a, #result_list thead th a:hover { color: var(--sw-accent-strong) !important; }
+#result_list tbody td, #result_list tbody th {
+    padding: var(--sw-cell-y) .75rem;
+    vertical-align: middle;
+    border-color: var(--sw-border);
+    background: transparent;
+}
+#result_list tbody th a { font-weight: 600; color: var(--sw-accent-strong); }
+#result_list tbody th a:hover { color: var(--sw-accent); }
+#result_list.table-striped > tbody > tr:nth-of-type(odd) > * { --bs-table-bg-type: transparent; }   /* zebra is noise: use hover */
+#result_list tbody tr:hover > * { background: var(--sw-accent-soft); }
+#result_list tbody tr.selected > * { background: var(--sw-accent-soft); }
+#result_list input[type="checkbox"] { accent-color: var(--sw-accent-strong); width: 1rem; height: 1rem; }
+#result_list td:has(> img) img { border-radius: .4rem; }
+#result_list .field-name, #result_list th.field-name { min-width: 12rem; }
+
+/* Pagination / footer */
+.paginator, .pagination { margin-top: .75rem; }
+.page-item.active .page-link { background-color: var(--sw-accent-strong); border-color: var(--sw-accent-strong); }
+.page-link { color: var(--sw-accent-strong); }
+
+/* ---------- 6. Forms ---------- */
+.app-main form fieldset.module,
+.app-main .tab-pane > fieldset,
+.app-main .card-body > fieldset { border-radius: var(--sw-radius); }
+.app-main label,
+.app-main .col-form-label { font-weight: 500; font-size: .875rem; }
+.app-main .required label::after,
+.app-main label.required::after { content: " *"; color: #dc2626; }
+.app-main .form-control,
+.app-main .form-select,
+.app-main select,
+.app-main textarea,
+.app-main input[type="text"],
+.app-main input[type="number"],
+.app-main input[type="email"],
+.app-main input[type="password"],
+.app-main input[type="url"] { border-radius: var(--sw-radius-sm); }
+.app-main .form-control:focus,
+.app-main .form-select:focus,
+.app-main textarea:focus,
+.app-main select:focus,
+.app-main input:focus {
+    border-color: var(--sw-accent) !important;
+    box-shadow: var(--sw-focus) !important;
+    outline: 0;
+}
+.app-main .help-block, .app-main .form-text, .app-main .help { color: var(--sw-muted); font-size: .8rem; }
+.app-main .errornote, .app-main .errorlist { border-radius: var(--sw-radius-sm); }
+
+/* Tabs on the change form */
+.nav-tabs .nav-link { border-radius: var(--sw-radius-sm) var(--sw-radius-sm) 0 0; color: var(--sw-muted); }
+.nav-tabs .nav-link:hover { color: var(--sw-accent-strong); }
+.nav-tabs .nav-link.active { color: var(--sw-accent-strong); border-bottom-color: var(--sw-accent); font-weight: 600; }
+
+/* Save bar stays reachable on long forms */
+.submit-row {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    align-items: center;
+    padding: .75rem 1rem;
+    margin-top: 1rem;
+    background: var(--sw-surface);
+    border: 1px solid var(--sw-border);
+    border-radius: var(--sw-radius);
+    box-shadow: 0 -4px 12px rgba(16, 24, 40, .06);
+}
+
+/* Inline (related-object) tables share the changelist look */
+.inline-group .table thead th {
+    font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+    color: var(--sw-muted); background: var(--sw-surface-2);
+}
+
+/* Table density toggle injected by custom_admin.js */
+.sw-density-toggle { margin-left: auto; }
+
+/* ---------- 7. Small screens ---------- */
+@media (max-width: 767.98px) {
+    .sw-kpis { grid-template-columns: 1fr 1fr; gap: .6rem; }
+    .sw-kpi { padding: .75rem; gap: .6rem; }
+    .sw-kpi__icon { width: 2.25rem; height: 2.25rem; font-size: 1rem; }
+    .sw-kpi__value { font-size: 1.2rem; }
+    .sw-chart { height: 240px; }
+    #changelist .card-body.table-responsive { max-height: none; }
+    #changelist-search select.form-control, #changelist-search select.form-select { flex: 1 1 8rem; max-width: none; }
+    #changelist-search input[type="text"], #changelist-search input[type="search"] { min-width: 0; flex: 1 1 auto; }
+    ul.object-tools { margin-left: 0; width: 100%; }
+    ul.object-tools .btn-group { width: 100%; }
+    .submit-row .btn { flex: 1 1 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sw-kpi, .app-sidebar .nav-link { transition: none; }
+    a.sw-kpi:hover { transform: none; }
+}
+
+/* Changelist toolbar buttons (Import / Export / Add): even size, spacing, alignment */
+ul.object-tools {
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: .5rem;
+}
+ul.object-tools li { display: flex; margin: 0 !important; padding: 0 !important; float: none !important; }
+ul.object-tools li a,
+ul.object-tools .btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: .4rem;
+    padding: .45rem 1rem !important;
+    line-height: 1.25;
+    margin: 0 !important;
+    white-space: nowrap;
+}

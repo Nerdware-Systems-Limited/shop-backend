@@ -1,7 +1,7 @@
 from django.db.models.signals import post_save, pre_save, pre_delete
 from django.dispatch import receiver
 from django.db.models import Sum
-from .models import WarehouseStock, StockAlert, StockMovement, InventoryTransfer, TransferItem, StockCount, StockCountItem
+from .models import Warehouse, WarehouseStock, StockAlert, StockMovement, InventoryTransfer, TransferItem, StockCount, StockCountItem
 from orders.models import Order, OrderItem
 
 
@@ -68,100 +68,41 @@ def check_stock_levels(sender, instance, created, **kwargs):
             )
 
 
-@receiver(post_save, sender=StockMovement)
-def sync_product_total_stock(sender, instance, created, **kwargs):
-    """Sync product's total stock across all warehouses"""
-    instance.product.update_from_warehouse_stock()
-    if created:
-        product = instance.product
-        total_stock = WarehouseStock.objects.filter(
-            product=product
-        ).aggregate(total=Sum('quantity'))['total'] or 0
-        
-        product.stock_quantity = total_stock
-        product.save(update_fields=['stock_quantity'])
-
-
 @receiver(post_save, sender=Order)
-def handle_order_inventory(sender, instance, created, **kwargs):
-    """Reserve or release inventory based on order status"""
-    
-    # Only process if status changed
-    if not created and hasattr(instance, '_previous_status'):
-        old_status = instance._previous_status
-        new_status = instance.status
-        
-        # When order is confirmed/processing, reserve stock
-        if old_status in ['pending'] and new_status in ['confirmed', 'processing']:
-            # Get primary warehouse or first active warehouse
-            warehouse = Warehouse.objects.filter(is_primary=True).first() or \
-                       Warehouse.objects.filter(is_active=True).first()
-            
-            if warehouse:
-                for item in instance.items.all():
-                    try:
-                        warehouse_stock = WarehouseStock.objects.get(
-                            warehouse=warehouse,
-                            product=item.product
-                        )
-                        warehouse_stock.reserve_stock(item.quantity)
-                    except WarehouseStock.DoesNotExist:
-                        # Create alert for missing stock
-                        StockAlert.objects.create(
-                            alert_type='out_of_stock',
-                            priority='critical',
-                            warehouse=warehouse,
-                            product=item.product,
-                            message=f'Order {instance.order_number} requires {item.quantity} units but product not in warehouse',
-                            current_quantity=0
-                        )
-        
-        # When order is shipped, fulfill reservation (remove from inventory)
-        elif old_status in ['confirmed', 'processing', 'ready_to_ship'] and new_status == 'shipped':
-            warehouse = Warehouse.objects.filter(is_primary=True).first() or \
-                       Warehouse.objects.filter(is_active=True).first()
-            
-            if warehouse:
-                for item in instance.items.all():
-                    try:
-                        warehouse_stock = WarehouseStock.objects.get(
-                            warehouse=warehouse,
-                            product=item.product
-                        )
-                        warehouse_stock.fulfill_reservation(item.quantity)
-                        
-                        # Create stock movement
-                        StockMovement.objects.create(
-                            warehouse=warehouse,
-                            product=item.product,
-                            movement_type='sale',
-                            quantity=-item.quantity,
-                            quantity_before=warehouse_stock.quantity + item.quantity,
-                            quantity_after=warehouse_stock.quantity,
-                            reference_type='order',
-                            reference_id=str(instance.id),
-                            order=instance,
-                            notes=f'Fulfilled order {instance.order_number}',
-                            created_by=instance.customer.user if instance.customer else None
-                        )
-                    except WarehouseStock.DoesNotExist:
-                        pass
-        
-        # When order is cancelled, release reservation
-        elif new_status in ['cancelled', 'refunded']:
-            warehouse = Warehouse.objects.filter(is_primary=True).first() or \
-                       Warehouse.objects.filter(is_active=True).first()
-            
-            if warehouse:
-                for item in instance.items.all():
-                    try:
-                        warehouse_stock = WarehouseStock.objects.get(
-                            warehouse=warehouse,
-                            product=item.product
-                        )
-                        warehouse_stock.release_reservation(item.quantity)
-                    except WarehouseStock.DoesNotExist:
-                        pass
+def record_sale_on_shipment(sender, instance, created, **kwargs):
+    """Log a 'sale' movement when an order ships.
+
+    Stock itself is NOT changed here: it is deducted once, when the order is placed (Product.stock_quantity,
+    mirrored into the warehouses by products.signals), and returned on cancellation. Reserving or deducting
+    again on later status changes counted every sale twice.
+    """
+    if created or instance.status != 'shipped':
+        return
+    if getattr(instance, '_previous_status', None) not in ['pending', 'confirmed', 'processing', 'ready_to_ship']:
+        return
+
+    warehouse = Warehouse.objects.filter(is_primary=True).first() or \
+        Warehouse.objects.filter(is_active=True).first()
+    if not warehouse:
+        return
+
+    for item in instance.items.all():
+        warehouse_stock = WarehouseStock.objects.filter(warehouse=warehouse, product=item.product).first()
+        if not warehouse_stock:
+            continue
+        StockMovement.objects.create(
+            warehouse=warehouse,
+            product=item.product,
+            movement_type='sale',
+            quantity=-item.quantity,
+            quantity_before=warehouse_stock.quantity + item.quantity,
+            quantity_after=warehouse_stock.quantity,
+            reference_type='order',
+            reference_id=str(instance.id),
+            order=instance,
+            notes=f'Fulfilled order {instance.order_number}',
+            created_by=instance.customer.user if instance.customer else None
+        )
 
 
 @receiver(pre_save, sender=Order)
@@ -191,8 +132,7 @@ def update_product_stock_on_warehouse_change(sender, instance, created, **kwargs
         ).aggregate(total=Sum('quantity'))['total'] or 0
         
         # Update product's stock_quantity
-        product.stock_quantity = total_stock
-        product.save(update_fields=['stock_quantity'])
+        product.set_stock_from_warehouses(total_stock)
     except Exception as e:
         print(f"Error updating product stock: {e}")
 
@@ -235,8 +175,7 @@ def sync_product_total_stock(sender, instance, created, **kwargs):
             ).aggregate(total=Sum('quantity'))['total'] or 0
             
             # Update product's stock_quantity
-            product.stock_quantity = total_stock
-            product.save(update_fields=['stock_quantity'])
+            product.set_stock_from_warehouses(total_stock)
         except Exception as e:
             print(f"Error syncing product stock from movement: {e}")
 
@@ -258,8 +197,7 @@ def sync_product_stock_after_transfer(sender, instance, **kwargs):
                         product=product
                     ).aggregate(total=Sum('quantity'))['total'] or 0
                     
-                    product.stock_quantity = total_stock
-                    product.save(update_fields=['stock_quantity'])
+                    product.set_stock_from_warehouses(total_stock)
                 except Product.DoesNotExist:
                     continue
         except Exception as e:
@@ -283,8 +221,7 @@ def sync_product_stock_after_count(sender, instance, **kwargs):
                         product=product
                     ).aggregate(total=Sum('quantity'))['total'] or 0
                     
-                    product.stock_quantity = total_stock
-                    product.save(update_fields=['stock_quantity'])
+                    product.set_stock_from_warehouses(total_stock)
                 except Product.DoesNotExist:
                     continue
         except Exception as e:

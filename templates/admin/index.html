@@ -1,0 +1,85 @@
+{% extends "admin/index.html" %}
+{% load i18n static %}
+
+{% comment %}
+Single source of truth for the dashboard. It extends Jazzmin's own admin/index.html (Django resolves
+the self-extend to the next template with that name), so the standard app cards and the
+"Recent actions" panel are kept below the KPIs. Colours come from --sw-* tokens in custom_admin.css,
+so it follows light/dark mode automatically.
+{% endcomment %}
+
+{% block extrahead %}
+{{ block.super }}
+{% if sales_plot %}<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>{% endif %}
+{% endblock %}
+
+{% block content %}
+{% if stats %}
+<div class="col-12">
+<section class="sw-kpis" aria-label="{% trans 'Key figures' %}">
+    <a class="sw-kpi sw-kpi--customers" href="{% url 'admin:customers_customer_changelist' %}">
+        <span class="sw-kpi__icon"><i class="fas fa-user-friends"></i></span>
+        <span class="sw-kpi__body">
+            <span class="sw-kpi__label">{% trans 'Customers' %}</span>
+            <span class="sw-kpi__value">{{ stats.total_customers }}</span>
+        </span>
+    </a>
+    <a class="sw-kpi sw-kpi--orders" href="{% url 'admin:orders_order_changelist' %}">
+        <span class="sw-kpi__icon"><i class="fas fa-shopping-bag"></i></span>
+        <span class="sw-kpi__body">
+            <span class="sw-kpi__label">{% trans 'Orders' %}</span>
+            <span class="sw-kpi__value">{{ stats.total_orders }}</span>
+        </span>
+    </a>
+    <a class="sw-kpi sw-kpi--products" href="{% url 'admin:products_product_changelist' %}">
+        <span class="sw-kpi__icon"><i class="fas fa-compact-disc"></i></span>
+        <span class="sw-kpi__body">
+            <span class="sw-kpi__label">{% trans 'Products' %}</span>
+            <span class="sw-kpi__value">{{ stats.total_products }}</span>
+        </span>
+    </a>
+    <div class="sw-kpi sw-kpi--revenue">
+        <span class="sw-kpi__icon"><i class="fas fa-wallet"></i></span>
+        <span class="sw-kpi__body">
+            <span class="sw-kpi__label">{% trans 'Sales, last 6 months' %}</span>
+            <span class="sw-kpi__value"><small>KES</small> {{ stats.sales_total|floatformat:"0g" }}</span>
+        </span>
+    </div>
+</section>
+
+<section class="sw-panel">
+    <header class="sw-panel__head">
+        <h3>{% trans 'Monthly sales' %} <small>(KES)</small></h3>
+    </header>
+    <div id="sw-sales-chart" class="sw-chart" role="img" aria-label="{% trans 'Monthly sales bar chart' %}"></div>
+</section>
+</div>{# /col-12: block content renders inside Jazzmin's .row, so give the stats the same gutters as the cards below #}
+{% endif %}
+
+{{ block.super }}
+
+{% if sales_plot %}
+{{ sales_plot|json_script:"sw-sales-data" }}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('sw-sales-chart');
+    if (!el || !window.Plotly) return;
+    var cfg = JSON.parse(document.getElementById('sw-sales-data').textContent);
+    var css = getComputedStyle(document.documentElement);
+    var ink = css.getPropertyValue('--bs-body-color').trim() || '#444';
+    var grid = css.getPropertyValue('--bs-border-color').trim() || '#e5e7eb';
+    cfg.layout.font = {color: ink, family: 'inherit'};
+    cfg.layout.xaxis = {gridcolor: grid, fixedrange: true};
+    cfg.layout.yaxis = {gridcolor: grid, tickformat: ',', fixedrange: true};
+    cfg.layout.title = undefined;
+    cfg.layout.margin = {l: 56, r: 12, t: 8, b: 36};
+    cfg.data[0].marker = {color: css.getPropertyValue('--sw-accent').trim() || '#10b981'};
+    cfg.layout.autosize = true;
+    Plotly.newPlot(el, cfg.data, cfg.layout, {responsive: true, displayModeBar: false});
+    // the panel can still be settling (sidebar, fonts) when the chart is first measured
+    window.addEventListener('load', function () { Plotly.Plots.resize(el); });
+    if (window.ResizeObserver) { new ResizeObserver(function () { Plotly.Plots.resize(el); }).observe(el.parentNode); }
+});
+</script>
+{% endif %}
+{% endblock %}

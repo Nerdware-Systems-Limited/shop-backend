@@ -177,10 +177,6 @@ app.conf.beat_schedule = {
         'task': 'products.tasks.auto_deactivate_out_of_stock_products',
         'schedule': crontab(day_of_week=1, hour=3, minute=0),  # Every Monday at 3 AM
     },
-    'auto-approve-verified-reviews': {
-        'task': 'products.tasks.auto_approve_verified_reviews',
-        'schedule': crontab(hour=2, minute=0),  # Daily at 2 AM
-    },
     'expire-sales-daily': {
         'task': 'products.tasks.expire_sale_prices',
         'schedule': crontab(hour=0, minute=5),  # Daily at 12:05 AM
@@ -213,42 +209,22 @@ app.conf.beat_schedule = {
         'task': 'products.tasks.cleanup_orphaned_product_images',
         'schedule': crontab(day_of_week=0, hour=4, minute=0),  # Every Sunday at 4 AM
     },
+    'purge-old-product-transfer-jobs': {
+        'task': 'products.tasks.purge_old_transfer_jobs',
+        'schedule': crontab(hour=3, minute=30),  # Daily at 3:30 AM
+    },
+    'chatbot-abandoned-cart-nudges': {
+        'task': 'chatbot.tasks.scan_abandoned_carts',
+        'schedule': crontab(minute='*/15'),
+    },
+    'cleanup-old-notifications': {
+        'task': 'notifications.tasks.cleanup_old_notifications',
+        'schedule': crontab(hour=3, minute=0),  # Daily at 3 AM
+    },
 }
 
-# Celery configuration
-app.conf.update(
-    # Task result backend
-    result_backend=config('CELERY_RESULT_BACKEND', default='redis://127.0.0.1:0'),
-    
-    
-    # Task serialization
-    task_serializer='json',
-    accept_content=['json'],
-    result_serializer='json',
-    timezone='UTC',
-    enable_utc=True,
-    
-    # Task execution settings
-    task_track_started=True,
-    task_time_limit=30 * 60,  # 30 minutes hard limit
-    task_soft_time_limit=25 * 60,  # 25 minutes soft limit
-    
-    # Worker settings
-    worker_prefetch_multiplier=4,
-    worker_max_tasks_per_child=1000,
-    
-    # Result expiration
-    result_expires=3600,  # 1 hour
-    
-    # Task routing by app queues
-    task_routes={
-        'customers.tasks.*': {'queue': 'customers'},
-        'orders.tasks.*': {'queue': 'orders'},
-        'payments.tasks.*': {'queue': 'payments'},
-        'inventory.tasks.*': {'queue': 'inventory'},
-        'products.tasks.*': {'queue': 'products'},
-    },
-)
+# Broker, result backend, serialisation, limits and queue routing live in settings.py (CELERY_* keys)
+# so there is a single source of truth.
 
 
 @app.task(bind=True, ignore_result=True)

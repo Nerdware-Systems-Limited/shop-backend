@@ -9,6 +9,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from django.conf import settings
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
+from .utils import account_users
 from .utils import generate_reset_code, send_password_reset_email, account_activation_token
 from .models import Customer, Address, PasswordResetCode, ContactMessage
 from .serializers import (
@@ -25,10 +26,13 @@ from .serializers import (
 )
 from backend.pagination import StandardResultsSetPagination, LargeResultsSetPagination
 from .tasks import send_welcome_email, send_password_reset_email_async, send_loyalty_points_notification, notify_admins_contact_message, send_contact_acknowledgement
-
+import firebase_admin.auth as firebase_auth
+from rest_framework.throttling import ScopedRateThrottle
 
 class RegisterView(generics.CreateAPIView):
     """API endpoint for user registration"""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth'
     queryset = User.objects.all()
     permission_classes = [AllowAny]
     serializer_class = UserRegistrationSerializer
@@ -285,6 +289,8 @@ class CustomerViewSet(viewsets.ReadOnlyModelViewSet):
 
 class PasswordResetRequestView(generics.GenericAPIView):
     """Request password reset email with code"""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset'
     permission_classes = [AllowAny]
     serializer_class = PasswordResetRequestSerializer
     
@@ -331,6 +337,8 @@ class PasswordResetRequestView(generics.GenericAPIView):
 
 class PasswordResetCodeVerifyView(generics.GenericAPIView):
     """Verify password reset code is valid"""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset'
     permission_classes = [AllowAny]
     serializer_class = PasswordResetCodeVerifySerializer
     
@@ -348,6 +356,8 @@ class PasswordResetCodeVerifyView(generics.GenericAPIView):
 
 class PasswordResetConfirmView(generics.GenericAPIView):
     """Confirm password reset with code"""
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password_reset'
     permission_classes = [AllowAny]
     serializer_class = PasswordResetConfirmSerializer
     
@@ -387,6 +397,8 @@ class ContactMessageView(generics.CreateAPIView):
     Public endpoint — anyone can submit a contact message.
     Triggers async emails to admins and sends an acknowledgement to the sender.
     """
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'contact'
     permission_classes = [AllowAny]
     serializer_class = ContactMessageSerializer
 
@@ -482,3 +494,115 @@ class ContactMessageAdminViewSet(viewsets.ModelViewSet):
             .annotate(count=Count('id'))
         )
         return Response({item['status']: item['count'] for item in counts})
+
+class GoogleAuthView(APIView):
+    """
+    POST /api/customers/auth/google/
+    
+    Accepts a Firebase ID token from the frontend (obtained after
+    Google Sign-In via Firebase JS SDK), verifies it, then either
+    creates a new user or logs in an existing one.
+    
+    Returns the same JWT structure as RegisterView.
+    """
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth'
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        id_token = request.data.get('id_token')
+        if not id_token:
+            return Response(
+                {'error': 'id_token is required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # 1. Verify the Firebase ID token
+        try:
+            decoded_token = firebase_auth.verify_id_token(id_token)
+        except firebase_auth.ExpiredIdTokenError:
+            return Response(
+                {'error': 'Token has expired. Please sign in again.'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        except firebase_auth.InvalidIdTokenError:
+            return Response(
+                {'error': 'Invalid token.'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+        except Exception as e:
+            return Response(
+                {'error': 'Token verification failed.'},
+                status=status.HTTP_401_UNAUTHORIZED
+            )
+
+        # 2. Extract user info from the verified token
+        email = decoded_token.get('email')
+        if not email:
+            return Response(
+                {'error': 'Google account has no email address.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # An unverified address proves nothing about who owns it, and we
+        # match accounts by email.
+        if not decoded_token.get('email_verified'):
+            return Response(
+                {'error': 'Email address is not verified.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        name = decoded_token.get('name', '')
+        picture = decoded_token.get('picture', '')
+        first_name, *last_parts = name.split(' ') if name else ('', [])
+        last_name = ' '.join(last_parts)
+
+        # 3. Get or create the Django user
+        is_new_user = False
+        user = account_users(email).first()
+        if user and not user.is_active:
+            return Response(
+                {'error': 'This account is inactive.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if user is None:
+            # Generate a unique username from email
+            base_username = email.split('@')[0]
+            username = base_username
+            counter = 1
+            while User.objects.filter(username=username).exists():
+                username = f"{base_username}{counter}"
+                counter += 1
+
+            user = User.objects.create_user(
+                username=username,
+                email=email,
+                first_name=first_name,
+                last_name=last_name,
+                # No password — Google users authenticate via Firebase
+                password=None,
+            )
+            is_new_user = True
+
+        # 4. If new user, send welcome email async
+        if is_new_user:
+            send_welcome_email.delay(user.id)
+
+        # 5. Issue JWT tokens
+        refresh = RefreshToken.for_user(user)
+
+        return Response({
+            'user': {
+                'username': user.username,
+                'email': user.email,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+            },
+            'tokens': {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+            },
+            'is_new_user': is_new_user,
+            'message': 'Logged in with Google successfully',
+        }, status=status.HTTP_200_OK)

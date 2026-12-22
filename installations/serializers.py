@@ -2,6 +2,19 @@ from rest_framework import serializers
 from .models import VehicleMake, InstallationJob, InstalledItem, InstallationImage, InstallationVideo
 
 
+class StaffOnlyFieldsMixin:
+    """Drop ``staff_only_fields`` from responses unless the request is from staff."""
+    staff_only_fields = ()
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = getattr(self.context.get('request'), 'user', None)
+        if not (user and user.is_staff):
+            for name in self.staff_only_fields:
+                data.pop(name, None)
+        return data
+
+
 class VehicleMakeSerializer(serializers.ModelSerializer):
     class Meta:
         model = VehicleMake
@@ -35,7 +48,8 @@ class InstallationVideoSerializer(serializers.ModelSerializer):
         read_only_fields = ['embed_code', 'created_at']
 
 
-class InstalledItemSerializer(serializers.ModelSerializer):
+class InstalledItemSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
+    staff_only_fields = ('unit_price', 'line_total')
     category_display = serializers.CharField(source='get_category_display', read_only=True)
     line_total = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
     product_name = serializers.CharField(source='product.name', read_only=True)
@@ -70,7 +84,7 @@ class InstallationJobListSerializer(serializers.ModelSerializer):
         return None
 
 
-class InstallationJobDetailSerializer(serializers.ModelSerializer):
+class InstallationJobDetailSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
     """Full serializer for detail view"""
     vehicle_make = VehicleMakeSerializer(read_only=True)
     vehicle_make_id = serializers.PrimaryKeyRelatedField(
@@ -113,6 +127,11 @@ class InstallationJobDetailSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['slug', 'created_at', 'updated_at']
 
+    staff_only_fields = (
+        'customer_name', 'customer_phone', 'customer_email', 'license_plate',
+        'technician', 'labour_cost', 'parts_cost', 'discount', 'total_cost',
+    )
+
     def get_effective_og_image(self, obj):
         image = obj.effective_og_image
         if image:
@@ -121,15 +140,15 @@ class InstallationJobDetailSerializer(serializers.ModelSerializer):
         return None
 
     def get_before_images(self, obj):
-        imgs = obj.images.filter(image_type='before')
+        imgs = obj.images_of_type('before')
         return InstallationImageSerializer(imgs, many=True, context=self.context).data
 
     def get_after_images(self, obj):
-        imgs = obj.images.filter(image_type='after')
+        imgs = obj.images_of_type('after')
         return InstallationImageSerializer(imgs, many=True, context=self.context).data
 
     def get_in_progress_images(self, obj):
-        imgs = obj.images.filter(image_type='in_progress')
+        imgs = obj.images_of_type('in_progress')
         return InstallationImageSerializer(imgs, many=True, context=self.context).data
 
     def get_primary_before_image(self, obj):

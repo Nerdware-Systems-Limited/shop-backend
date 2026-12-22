@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Order Processing</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background-color: #f5f5f5;
+            padding: 20px;
+            line-height: 1.6;
+        }
+        .email-container {
+            max-width: 600px;
+            margin: 0 auto;
+            background-color: #ffffff;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 40px 30px;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+            font-weight: 600;
+        }
+        .header p {
+            font-size: 16px;
+            opacity: 0.95;
+        }
+        .content {
+            padding: 40px 30px;
+        }
+        .processing-icon {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .processing-icon svg {
+            width: 80px;
+            height: 80px;
+        }
+        .order-details {
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            padding: 25px;
+            margin: 30px 0;
+        }
+        .order-details h2 {
+            font-size: 20px;
+            color: #333;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .order-number {
+            font-family: 'Courier New', monospace;
+            background-color: #e9ecef;
+            padding: 8px 15px;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: bold;
+            color: #667eea;
+        }
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid #e0e0e0;
+        }
+        .info-row:last-child {
+            border-bottom: none;
+        }
+        .info-label {
+            color: #666;
+            font-weight: 500;
+        }
+        .info-value {
+            color: #333;
+            font-weight: 600;
+        }
+        /* Progress Steps */
+        .progress-section {
+            margin: 30px 0;
+            padding: 25px;
+            background-color: #f8f9fa;
+            border-radius: 8px;
+        }
+        .progress-section h3 {
+            font-size: 16px;
+            color: #333;
+            font-weight: 600;
+            margin-bottom: 20px;
+        }
+        .steps {
+            position: relative;
+            padding-left: 0;
+            list-style: none;
+        }
+        .step {
+            display: flex;
+            align-items: flex-start;
+            margin-bottom: 18px;
+            position: relative;
+        }
+        .step:last-child {
+            margin-bottom: 0;
+        }
+        .step-dot {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            font-size: 12px;
+            font-weight: 700;
+            margin-right: 14px;
+            margin-top: 2px;
+        }
+        .step-dot.done {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .step-dot.active {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            box-shadow: 0 0 0 4px rgba(102, 126, 234, 0.25);
+        }
+        .step-dot.pending {
+            background-color: #e0e0e0;
+            color: #999;
+        }
+        .step-content .step-title {
+            font-weight: 600;
+            font-size: 14px;
+            color: #333;
+        }
+        .step-content .step-title.active {
+            color: #667eea;
+        }
+        .step-content .step-title.pending {
+            color: #999;
+        }
+        .step-content .step-desc {
+            font-size: 13px;
+            color: #888;
+            margin-top: 2px;
+        }
+        .items-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 30px 0;
+        }
+        .items-table th {
+            background-color: #f8f9fa;
+            padding: 15px;
+            text-align: left;
+            font-weight: 600;
+            color: #333;
+            border-bottom: 2px solid #e0e0e0;
+        }
+        .items-table td {
+            padding: 15px;
+            border-bottom: 1px solid #e0e0e0;
+            color: #555;
+        }
+        .items-table tr:last-child td {
+            border-bottom: none;
+        }
+        .product-name {
+            font-weight: 600;
+            color: #333;
+        }
+        .total-section {
+            background-color: #f8f9fa;
+            border-radius: 8px;
+            padding: 25px;
+            margin: 30px 0;
+        }
+        .total-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 10px 0;
+            font-size: 15px;
+        }
+        .total-row.final {
+            border-top: 2px solid #667eea;
+            margin-top: 15px;
+            padding-top: 15px;
+            font-size: 20px;
+            font-weight: bold;
+            color: #667eea;
+        }
+        .footer {
+            background-color: #f8f9fa;
+            padding: 30px;
+            text-align: center;
+            color: #666;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+        .footer a {
+            color: #667eea;
+            text-decoration: none;
+        }
+        .social-links {
+            margin: 20px 0;
+        }
+        .social-links a {
+            display: inline-block;
+            margin: 0 10px;
+            color: #667eea;
+            text-decoration: none;
+        }
+        @media only screen and (max-width: 600px) {
+            .content {
+                padding: 30px 20px;
+            }
+            .header {
+                padding: 30px 20px;
+            }
+            .order-details h2 {
+                flex-direction: column;
+                gap: 10px;
+            }
+            .items-table th,
+            .items-table td {
+                padding: 10px 5px;
+                font-size: 13px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="email-container">
+
+        <!-- Header -->
+        <div class="header">
+            <h1>⚙️ Order Processing</h1>
+            <p>We're preparing your order right now</p>
+        </div>
+
+        <!-- Content -->
+        <div class="content">
+
+            <!-- Gear icon -->
+            <div class="processing-icon">
+                <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="50" cy="50" r="45" fill="#667eea" opacity="0.1"/>
+                    <circle cx="50" cy="50" r="35" fill="#667eea"/>
+                    <!-- Gear shape -->
+                    <path d="M50 38a12 12 0 1 0 0 24 12 12 0 0 0 0-24z" fill="white"/>
+                    <path d="M50 30v-4M50 74v-4M62 34l2-3.5M36 69.5l2-3.5M70 46l3.5-2M26.5 56l3.5-2M70 54l3.5 2M26.5 44l3.5 2M62 66l2 3.5M36 30.5l2 3.5" stroke="white" stroke-width="4" stroke-linecap="round"/>
+                </svg>
+            </div>
+
+            <p style="font-size: 16px; color: #333; margin-bottom: 20px;">
+                Hi {% if order.customer %}{{ order.customer.user.first_name }}{% else %}there{% endif %},
+            </p>
+
+            <p style="font-size: 16px; color: #555; margin-bottom: 30px;">
+                Great news — your order is now being processed! Our team is carefully picking and packing your items. 
+                You'll receive a shipping confirmation with tracking details as soon as it's on its way.
+            </p>
+
+            <!-- Order Details -->
+            <div class="order-details">
+                <h2>
+                    Order Details
+                    <span class="order-number">{{ order.order_number }}</span>
+                </h2>
+                <div class="info-row">
+                    <span class="info-label">Order Date:</span>
+                    <span class="info-value">{{ order.created_at|date:"F d, Y" }}</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Status:</span>
+                    <span class="info-value" style="color: #667eea;">⚙️ Processing</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Payment Method:</span>
+                    <span class="info-value">{{ order.get_payment_method_display }}</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Payment Status:</span>
+                    <span class="info-value">{{ order.get_payment_status_display }}</span>
+                </div>
+                <div class="info-row">
+                    <span class="info-label">Items:</span>
+                    <span class="info-value">{{ order.items.count }} item{{ order.items.count|pluralize }}</span>
+                </div>
+            </div>
+
+            <!-- Progress Steps -->
+            <div class="progress-section">
+                <h3>📋 What's Happening Next</h3>
+                <ul class="steps">
+                    <li class="step">
+                        <div class="step-dot done">✓</div>
+                        <div class="step-content">
+                            <div class="step-title">Order Received</div>
+                            <div class="step-desc">We've got your order</div>
+                        </div>
+                    </li>
+                    <li class="step">
+                        <div class="step-dot done">✓</div>
+                        <div class="step-content">
+                            <div class="step-title">Payment Confirmed</div>
+                            <div class="step-desc">Payment verified successfully</div>
+                        </div>
+                    </li>
+                    <li class="step">
+                        <div class="step-dot active">3</div>
+                        <div class="step-content">
+                            <div class="step-title active">Processing Your Order</div>
+                            <div class="step-desc">Picking, packing &amp; quality check — happening now</div>
+                        </div>
+                    </li>
+                    <li class="step">
+                        <div class="step-dot pending">4</div>
+                        <div class="step-content">
+                            <div class="step-title pending">Shipped</div>
+                            <div class="step-desc">You'll get tracking info by email</div>
+                        </div>
+                    </li>
+                    <li class="step">
+                        <div class="step-dot pending">5</div>
+                        <div class="step-content">
+                            <div class="step-title pending">Delivered</div>
+                            <div class="step-desc">Enjoy your order!</div>
+                        </div>
+                    </li>
+                </ul>
+            </div>
+
+            <!-- Order Items -->
+            <table class="items-table">
+                <thead>
+                    <tr>
+                        <th>Product</th>
+                        <th style="text-align: center;">Qty</th>
+                        <th style="text-align: right;">Price</th>
+                        <th style="text-align: right;">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in order.items.all %}
+                    <tr>
+                        <td>
+                            <div class="product-name">{{ item.product.name }}</div>
+                            {% if item.variant %}
+                            <div style="font-size: 13px; color: #888;">{{ item.variant }}</div>
+                            {% endif %}
+                        </td>
+                        <td style="text-align: center;">{{ item.quantity }}</td>
+                        <td style="text-align: right;">{{ order.currency }} {{ item.price }}</td>
+                        <td style="text-align: right; font-weight: 600;">{{ order.currency }} {{ item.total }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+
+            <!-- Totals -->
+            <div class="total-section">
+                <div class="total-row">
+                    <span>Subtotal:</span>
+                    <span>{{ order.currency }} {{ order.subtotal }}</span>
+                </div>
+                <div class="total-row">
+                    <span>Shipping:</span>
+                    <span>{{ order.currency }} {{ order.shipping_cost }}</span>
+                </div>
+                <div class="total-row">
+                    <span>Tax ({{ order.tax_rate }}%):</span>
+                    <span>{{ order.currency }} {{ order.tax_amount }}</span>
+                </div>
+                {% if order.discount_amount %}
+                <div class="total-row" style="color: #4CAF50;">
+                    <span>Discount:</span>
+                    <span>-{{ order.currency }} {{ order.discount_amount }}</span>
+                </div>
+                {% endif %}
+                <div class="total-row final">
+                    <span>Total:</span>
+                    <span>{{ order.currency }} {{ order.total }}</span>
+                </div>
+            </div>
+
+            <!-- CTA Button -->
+            <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin: 32px 0;">
+                <tr>
+                    <td align="center">
+                        <a href="{{ tracking_url }}"
+                           style="
+                               display: inline-block;
+                               background-color: #000000;
+                               color: #ffffff;
+                               text-decoration: none;
+                               font-size: 14px;
+                               font-weight: 400;
+                               letter-spacing: 0.05em;
+                               padding: 14px 32px;
+                               border-radius: 2px;
+                           ">
+                            Track Your Order →
+                        </a>
+                    </td>
+                </tr>
+                <tr>
+                    <td align="center" style="padding-top: 12px;">
+                        <p style="font-size: 12px; color: #9ca3af; margin: 0;">
+                            This link is valid for {{ token_expiry_days }} days and does not require login.
+                        </p>
+                    </td>
+                </tr>
+            </table>
+
+            <!-- Customer Notes -->
+            {% if order.customer_notes %}
+            <div style="margin: 30px 0; padding: 20px; background-color: #fff3cd; border-left: 4px solid #ffc107; border-radius: 4px;">
+                <strong>Your Note:</strong><br>
+                {{ order.customer_notes }}
+            </div>
+            {% endif %}
+
+            <!-- Help Section -->
+            <div style="margin-top: 40px; padding: 20px; background-color: #e3f2fd; border-radius: 8px;">
+                <p style="margin: 0; color: #1976d2; font-weight: 600;">Need Help?</p>
+                <p style="margin: 10px 0 0 0; color: #555;">
+                    If you have any questions about your order, please contact us at
+                    <a href="mailto:{{ support_email }}" style="color: #1976d2; text-decoration: none;">{{ support_email }}</a>
+                </p>
+            </div>
+
+        </div>
+
+        <!-- Footer -->
+        <div class="footer">
+            <p style="margin-bottom: 15px;">
+                <strong>{{ site_name }}</strong><br>
+                Making your audio dreams come true
+            </p>
+
+            <div class="social-links">
+                <a href="#">Facebook</a> |
+                <a href="#">Twitter</a> |
+                <a href="#">Instagram</a>
+            </div>
+
+            <p style="font-size: 12px; color: #999; margin-top: 20px;">
+                You received this email because you placed an order at {{ site_name }}.<br>
+                This is an automated message, please do not reply to this email.
+            </p>
+        </div>
+
+    </div>
+</body>
+</html>

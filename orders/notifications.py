@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 class OrderNotifications:
     """
-    God-Level Notification System for Orders
+    Notification System for Orders
     
     Features:
     - Email notifications with beautiful HTML templates

@@ -29,19 +29,30 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config('SECRET_KEY', default='django-insecure-9)mq-mu*y_f$#b))#a&j8vev^g1z83d#fybqm^z+vyrw)ojo3+')
+def _csv(name, default=''):
+    """Comma-separated env var -> list of stripped, non-empty items."""
+    return [item.strip() for item in config(name, default=default).split(',') if item.strip()]
+
+
 DEBUG = config('DEBUG', default=False, cast=bool)
-# ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='*').split(',')
-# SECURITY WARNING: don't run with debug turned on in production!
-# DEBUG = True
 
-ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='shop-backend-9dtg.onrender.com,localhost,127.0.0.1').split(',')
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = config('SECRET_KEY', default='')
+if not SECRET_KEY:
+    if not DEBUG:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('SECRET_KEY must be set when DEBUG is False')
+    SECRET_KEY = 'django-insecure-dev-only-key-do-not-use-in-production'
 
+ALLOWED_HOSTS = _csv('ALLOWED_HOSTS', 'localhost,127.0.0.1')
+
+CSRF_TRUSTED_ORIGINS = _csv('CSRF_TRUSTED_ORIGINS')
 
 # Application definition
 
 INSTALLED_APPS = [
+    'dashboard',
+    'jazzmin',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -66,6 +77,8 @@ INSTALLED_APPS = [
     'inventory',
     'payments',
     'installations',
+    'notifications',
+    'chatbot',
 ]
 
 MIDDLEWARE = [
@@ -88,11 +101,13 @@ TEMPLATES = [
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
+                # 'customers.context_processors.firebase_context',
                 'django.template.context_processors.debug',
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'customers.context_processors.email_context',
+                'notifications.context_processors.unread_notification_count',
             ],
         },
     },
@@ -125,20 +140,23 @@ AWS_S3_REGION_NAME = config('AWS_S3_REGION_NAME', default='us-east-1')
 AWS_S3_CUSTOM_DOMAIN = f'{AWS_STORAGE_BUCKET_NAME}.s3.amazonaws.com'
 AWS_DEFAULT_ACL = None
 AWS_S3_OBJECT_PARAMETERS = {
-    "CacheControl": "max-age=86400",
+    # Safe because AWS_S3_FILE_OVERWRITE=False gives every upload a unique name
+    "CacheControl": "public, max-age=31536000, immutable",
 }
 AWS_S3_FILE_OVERWRITE = False
 
 # Static and Media files
 DEFAULT_FILE_STORAGE = 'storages.backends.s3boto3.S3Boto3Storage'
-STATICFILES_STORAGE = 'storages.backends.s3boto3.S3StaticStorage'
+STATICFILES_STORAGE = 'backend.storage.ShortCacheStaticStorage'
 
 MEDIA_URL = f'https://{AWS_S3_CUSTOM_DOMAIN}/media/'
 STATIC_URL = f'https://{AWS_S3_CUSTOM_DOMAIN}/static/'
 
 # Additional static files directories (for development)
 STATICFILES_DIRS = [
+    BASE_DIR / 'static',
     BASE_DIR / 'installations' / 'static',
+    BASE_DIR / 'notifications' / 'static',
 ]
 
 # Template directories
@@ -150,7 +168,7 @@ TEMPLATES[0]['DIRS'] = [
 # REST Framework Configuration
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'backend.authentication.SafeMethodJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
@@ -187,9 +205,14 @@ REST_FRAMEWORK = {
         'rest_framework.throttling.UserRateThrottle'
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '100/hour',
-        'user': '1000/hour',
-        'burst': '60/minute',  # Add burst protection
+        'anon': config('THROTTLE_ANON_RATE', default='1000/hour'),
+        'user': config('THROTTLE_USER_RATE', default='5000/hour'),
+        # Stricter scopes for credential / abuse-prone endpoints (opt in with throttle_scope on the view)
+        'auth': config('THROTTLE_AUTH_RATE', default='10/minute'),
+        'password_reset': config('THROTTLE_PASSWORD_RESET_RATE', default='5/hour'),
+        'contact': config('THROTTLE_CONTACT_RATE', default='10/hour'),
+        'chatbot': config('THROTTLE_CHATBOT_RATE', default='20/minute'),
+        'chatbot_start': config('THROTTLE_CHATBOT_START_RATE', default='30/hour'),
     },
     
     # ============= ERROR HANDLING =============
@@ -217,9 +240,24 @@ SIMPLE_JWT = {
 
 # CORS Settings
 CORS_ALLOW_ALL_ORIGINS = DEBUG
-CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', default='http://localhost:5173, https://shop-backend-9dtg.onrender.com').split(',')
+from corsheaders.defaults import default_headers  # noqa: E402
+CORS_ALLOW_HEADERS = list(default_headers) + ['x-chat-token']
+CORS_ALLOWED_ORIGINS = _csv('CORS_ALLOWED_ORIGINS', 'http://localhost:5173')
 
-SITE_URL = CORS_ALLOWED_ORIGINS[0]
+SITE_URL = config('SITE_URL', default=CORS_ALLOWED_ORIGINS[0] if CORS_ALLOWED_ORIGINS else 'http://localhost:5173')
+
+# Public storefront address used for product links in the Google Merchant feed
+FEED_SITE_URL = config('FEED_SITE_URL', default='https://www.soundwaveaudio.co.ke').rstrip('/')
+
+# Production hardening (HTTPS is terminated by the proxy/host, which must set X-Forwarded-Proto)
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=True, cast=bool)
+    SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=3600, cast=int)  # raise once HTTPS is verified
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
 # Cache Configuration
 CACHES = {
     'default': {
@@ -249,34 +287,94 @@ CACHES = {
         'KEY_PREFIX': 'pagination',
         'TIMEOUT': 600,  # 10 minutes for pagination
     },
+     'notifications': {
+        'BACKEND': 'django_redis.cache.RedisCache',
+        'LOCATION': config('REDIS_URL', default='redis://127.0.0.1:6379/4'),
+        'OPTIONS': {
+            'CLIENT_CLASS': 'django_redis.client.DefaultClient',
+        },
+        'KEY_PREFIX': 'notifications',
+        'TIMEOUT': 300,
+    },
+}
+TAX = config('TAX', default=0, cast=float)  # percent, added on top of product prices (0 = no tax; Kenya VAT is 16)
+
+# =====================================================================
+# FIREBASE
+# =====================================================================
+FIREBASE_CREDENTIALS_PATH = config('FIREBASE_CREDENTIALS_PATH', default=BASE_DIR / 'soundwaveaudio-741e9-firebase-adminsdk-fbsvc-26717ecd69.json')
+FIREBASE_VAPID_KEY = config('FIREBASE_VAPID_KEY', default='')
+
+FIREBASE_CONFIG = {
+    'apiKey':            config('FIREBASE_API_KEY',            default=''),
+    'authDomain':        config('FIREBASE_AUTH_DOMAIN',        default=''),
+    'projectId':         config('FIREBASE_PROJECT_ID',         default=''),
+    'storageBucket':     config('FIREBASE_STORAGE_BUCKET',     default=''),
+    'messagingSenderId': config('FIREBASE_MESSAGING_SENDER_ID',default=''),
+    'appId':             config('FIREBASE_APP_ID',             default=''),
+    'measurementId':     config('FIREBASE_MEASUREMENT_ID',     default=''),
 }
 
+PUSH_NOTIFICATION_SETTINGS = {
+    # Firebase Cloud Messaging
+    'FIREBASE_CREDENTIALS_PATH': BASE_DIR / 'soundwaveaudio-741e9-firebase-adminsdk-fbsvc-26717ecd69.json',
+    'FIREBASE_VAPID_KEY': config('FIREBASE_VAPID_KEY', default=''),
 
+    # Notification settings
+    'NOTIFICATION_RETENTION_DAYS': 30,  # Auto-delete notifications older than this
+    'MAX_NOTIFICATIONS_PER_PAGE': 50,
+    'ENABLE_NOTIFICATIONS': True,
+
+    # Admin notification types
+    'NOTIFY_ON_ORDER': True,
+    'NOTIFY_ON_PAYMENT': True,
+    'NOTIFY_ON_CUSTOMER': True,
+    'NOTIFY_ON_INVENTORY': True,
+    'NOTIFY_ON_PRODUCT': True,
+    'NOTIFY_ON_INSTALLATION': True,
+
+    # Priority levels
+    'DEFAULT_NOTIFICATION_PRIORITY': 'medium',
+    'URGENT_NOTIFICATION_TYPES': ['payment_failed', 'out_of_stock', 'order_cancelled'],
+}
+
+# Email Config
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 EMAIL_HOST = 'smtp.gmail.com'
 EMAIL_PORT = 587
 EMAIL_USE_TLS = True
-EMAIL_HOST_USER = config('EMAIL_HOST_USER')  # your-email@gmail.com
-EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD')  # App password (not regular password!)
+EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')  # your-email@gmail.com
+EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')  # App password (not regular password!)
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='SoundWaveAudio <noreply@soundwave.com>')
 SUPPORT_EMAIL = config('SUPPORT_EMAIL', default='support@soundwave.com')
+# Shared secret for notifications.views.firebase_webhook; empty = endpoint disabled (403).
+FIREBASE_WEBHOOK_SECRET = config('FIREBASE_WEBHOOK_SECRET', default='')
 
 # M-Pesa Configuration
 MPESA_CONFIG = {
-    'ENVIRONMENT': 'sandbox',  # or 'production'
-    'CONSUMER_KEY': config('MPESA_CONSUMER_KEY'),
-    'CONSUMER_SECRET': config('MPESA_CONSUMER_SECRET'),
-    'BUSINESS_SHORT_CODE': config('MPESA_BUSINESS_SHORT_CODE'),
-    'PASSKEY': config('MPESA_PASSKEY'),
-    'CALLBACK_URL': config('MPESA_CALLBACK_URL'),
+    'ENVIRONMENT': config('MPESA_ENVIRONMENT', default='sandbox'),  # 'sandbox' or 'production'
+    'CONSUMER_KEY': config('MPESA_CONSUMER_KEY', default=''),
+    'CONSUMER_SECRET': config('MPESA_CONSUMER_SECRET', default=''),
+    'BUSINESS_SHORT_CODE': config('MPESA_BUSINESS_SHORT_CODE', default=''),
+    'PASSKEY': config('MPESA_PASSKEY', default=''),
+    'CALLBACK_URL': config('MPESA_CALLBACK_URL', default=''),
     'TIMEOUT_URL': config('MPESA_TIMEOUT_URL', default=''),
 }
+
+# Webhook authentication. Safaricom callbacks carry ?token=<MPESA_WEBHOOK_SECRET> (appended automatically to the
+# registered callback URL). Optionally restrict by source IP too. With no secret set, webhooks are rejected unless DEBUG.
+MPESA_WEBHOOK_SECRET = config('MPESA_WEBHOOK_SECRET', default='')
+MPESA_ALLOWED_IPS = _csv('MPESA_ALLOWED_IPS')
+MPESA_TRUST_X_FORWARDED_FOR = config('MPESA_TRUST_X_FORWARDED_FOR', default=False, cast=bool)
+# HMAC-SHA256 key for carrier tracking webhooks (X-Webhook-Signature header)
+SHIPPING_WEBHOOK_SECRET = config('SHIPPING_WEBHOOK_SECRET', default='')
 
 # Celery Broker and Result Configuration
 CELERY_BROKER_URL = config('CELERY_BROKER_URL', default='redis://127.0.0.1:6379/0')
 CELERY_RESULT_BACKEND = config('CELERY_RESULT_BACKEND', default='redis://127.0.0.1:6379/3')
 
 # Celery Task Settings
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
@@ -303,6 +401,8 @@ CELERY_TASK_ROUTES = {
     'payments.tasks.*': {'queue': 'payments'},
     'inventory.tasks.*': {'queue': 'inventory'},
     'products.tasks.*': {'queue': 'products'},
+    'notifications.tasks.*': {'queue': 'notifications'},
+    'chatbot.tasks.*': {'queue': 'chatbot'},
 }
 
 
@@ -311,6 +411,10 @@ LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
     'handlers': {
+        'console': {
+            'level': 'DEBUG',
+            'class': 'logging.StreamHandler',
+        },
         'file': {
             'level': 'INFO',
             'class': 'logging.FileHandler',
@@ -323,8 +427,25 @@ LOGGING = {
             'level': 'INFO',
             'propagate': False,
         },
+        'notifications': {
+            'handlers': ['console'],
+            'level': 'DEBUG',
+            'propagate': True,
+        },
     },
 }
+
+X_FRAME_OPTIONS = 'SAMEORIGIN'
+
+NOTIFICATION_PERMISSIONS = [
+    'notifications.view_adminnotification',
+    'notifications.change_adminnotification',
+    'notifications.delete_adminnotification',
+    'notifications.view_devicetoken',
+    'notifications.change_devicetoken',
+    'notifications.view_notificationpreference',
+    'notifications.change_notificationpreference',
+]
 
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
@@ -343,3 +464,219 @@ USE_I18N = True
 USE_TZ = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+JAZZMIN_SETTINGS = {
+    "site_title": "SoundWave Admin",
+    "site_header": "SoundWave",
+    "site_brand": "SoundWave",
+    "site_logo": "img/logo.png",
+    # Login page: full wordmark (light page). Sidebar keeps the square mark: the wordmark is
+    # unreadable at brand-bar height and its black lettering disappears on the dark sidebar.
+    "login_logo": "img/logo-wordmark.png",
+    "login_logo_dark": "img/logo.png",
+    "site_logo_classes": "",
+    "site_icon": "favicon.ico",
+    "welcome_sign": "Welcome to SoundWave Admin",
+    "copyright": "SoundWave Audio Ltd",
+    "search_model": ["auth.User", "customers.Customer"],
+    "user_avatar": None,
+
+    ############
+    # Top Menu #
+    ############
+    "topmenu_links": [
+        {"name": "Home", "url": "admin:index", "permissions": ["auth.view_user"]},
+        {"model": "auth.User"},
+        {"app": "orders"},
+        {"app": "payments"},
+        {
+            "name": "Notifications",
+            "url": "admin:notifications_adminnotification_changelist",
+            "icon": "fas fa-bell",
+        },
+    ],
+
+    #############
+    # User Menu #
+    #############
+    "usermenu_links": [
+        {"model": "auth.user"},
+    ],
+
+    #############
+    # Side Menu #
+    #############
+    "show_sidebar": True,
+    "navigation_expanded": True,
+    "hide_apps": [],
+    "hide_models": [],
+
+    "order_with_respect_to": [
+        "auth",
+        "customers",
+        "orders",
+        "payments",
+        "products",
+        "inventory",
+        "installations",
+        "chatbot",
+        "notifications",
+        "token_blacklist",
+    ],
+
+    "custom_links": {
+        "notifications": [
+            {
+                "name": "Notification Center",
+                "url": "admin:notifications_adminnotification_changelist",
+                "icon": "fas fa-bell",
+                "permissions": ["notifications.view_adminnotification"],
+            },
+            {
+                "name": "Device Tokens",
+                "url": "admin:notifications_devicetoken_changelist",
+                "icon": "fas fa-mobile-alt",
+                "permissions": ["notifications.view_devicetoken"],
+            },
+        ],
+    },
+
+    "icons": {
+        # Apps (sidebar section headers)
+        "auth":          "fas fa-users-cog",
+        "customers":     "fas fa-user-friends",
+        "orders":        "fas fa-shopping-bag",
+        "payments":      "fas fa-wallet",
+        "products":      "fas fa-compact-disc",
+        "inventory":     "fas fa-boxes",
+        "installations": "fas fa-car",
+        "notifications": "fas fa-bell",
+        "token_blacklist": "fas fa-user-lock",
+        "chatbot":       "fas fa-robot",
+
+        # auth / customers
+        "auth.user":                    "fas fa-user",
+        "auth.group":                   "fas fa-users",
+        "customers.customer":           "fas fa-address-book",
+        "customers.address":            "fas fa-map-marker-alt",
+        "customers.contactmessage":     "fas fa-envelope",
+        "customers.passwordresetcode":  "fas fa-key",
+
+        # orders
+        "orders.order":              "fas fa-shopping-cart",
+        "orders.orderitem":          "fas fa-box",
+        "orders.orderreturn":        "fas fa-undo",
+        "orders.orderstatushistory": "fas fa-history",
+        "orders.ordersreport":       "fas fa-chart-bar",
+        "orders.shippingmethod":     "fas fa-truck",
+        "orders.shippingbranch":     "fas fa-store",
+
+        # payments (M-Pesa)
+        "payments.mpesatransaction":   "fas fa-money-bill-wave",
+        "payments.mpesaconfiguration": "fas fa-cog",
+        "payments.mpesarefund":        "fas fa-retweet",
+        "payments.mpesaaccesstoken":   "fas fa-key",
+        "payments.mpesacallback":      "fas fa-exchange-alt",
+        "payments.mpesapaymentmethod": "fas fa-mobile-alt",
+        "payments.mpesawebhooklog":    "fas fa-clipboard-list",
+
+        # products
+        "products.product":      "fas fa-volume-up",
+        "products.productimage": "fas fa-images",
+        "products.category":     "fas fa-tags",
+        "products.brand":        "fas fa-trademark",
+        "products.review":       "fas fa-star",
+
+        # inventory
+        "inventory.warehouse":         "fas fa-warehouse",
+        "inventory.warehousestock":    "fas fa-boxes",
+        "inventory.stockmovement":     "fas fa-dolly",
+        "inventory.stockalert":        "fas fa-exclamation-triangle",
+        "inventory.stockcount":        "fas fa-clipboard-check",
+        "inventory.inventorytransfer": "fas fa-exchange-alt",
+
+        # installations
+        "installations.installationjob":   "fas fa-tools",
+        "installations.installationimage": "fas fa-images",
+        "installations.installationvideo": "fas fa-video",
+        "installations.installeditem":     "fas fa-plug",
+        "installations.vehiclemake":       "fas fa-car",
+
+        # notifications
+        "notifications.adminnotification":      "fas fa-bell",
+        "notifications.devicetoken":            "fas fa-mobile-alt",
+        "notifications.notificationpreference": "fas fa-sliders-h",
+
+        # chatbot
+        "chatbot.conversation":       "fas fa-comments",
+        "chatbot.message":            "fas fa-comment-dots",
+        "chatbot.toolcalllog":        "fas fa-wrench",
+        "chatbot.pendingaction":      "fas fa-hourglass-half",
+        "chatbot.handoffticket":      "fas fa-headset",
+        "chatbot.cartsnapshot":       "fas fa-shopping-basket",
+        "chatbot.knowledgedocument":  "fas fa-book",
+
+        # JWT blacklist (simplejwt)
+        "token_blacklist.outstandingtoken": "fas fa-key",
+        "token_blacklist.blacklistedtoken": "fas fa-ban",
+    },
+    "default_icon_parents": "fas fa-chevron-circle-right",
+    "default_icon_children": "fas fa-circle",
+
+    #################
+    # Related Modal #
+    #################
+    "related_modal_active": True,
+
+    #############
+    # UI Tweaks #
+    #############
+    "custom_css": "admin/css/custom_admin.css",
+    "custom_js": None,
+    "use_google_fonts_cdn": True,
+    "show_ui_builder": False,
+
+    ###############
+    # Change view #
+    ###############
+    "changeform_format": "horizontal_tabs",
+    "changeform_format_overrides": {
+        "auth.user":    "collapsible",
+        "auth.group":   "vertical_tabs",
+        "orders.order": "horizontal_tabs",
+    },
+    "language_chooser": False,
+}
+
+JAZZMIN_UI_TWEAKS = {
+    "navbar_small_text": False,
+    "footer_small_text": False,
+    "body_small_text":   False,
+    "brand_small_text":  False,
+    "sidebar_nav_compact_style": True,
+
+    # Theme: light content area (the dashboard stat/chart cards are hard-coded white) and a light
+    # top navbar with dark text (the notification bell is dark to match), over a dark sidebar.
+    # Emerald accents match the storefront.
+    "theme": "default",
+    "navbar": "navbar-white navbar-light",
+    "no_navbar_border": True,
+    "sidebar": "sidebar-dark-success",
+    "brand_colour": "navbar-dark",
+    "accent": "accent-success",
+    # Emerald buttons (the login "Sign in" button was Bootstrap blue)
+    "button_classes": {
+        "primary": "btn-success",
+        "secondary": "btn-secondary",
+        "info": "btn-outline-success",
+        "warning": "btn-warning",
+        "danger": "btn-danger",
+        "success": "btn-success",
+    },
+    "navbar_fixed": True,
+    "sidebar_fixed": True,
+}
+
+# Chatbot (Anthropic). ANTHROPIC_API_KEY is read from the environment by the SDK.
+CHATBOT_MODEL = config('CHATBOT_MODEL', default='claude-opus-5-5')
+CHATBOT_EFFORT = config('CHATBOT_EFFORT', default='low')

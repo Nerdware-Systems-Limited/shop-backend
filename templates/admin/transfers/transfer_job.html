@@ -1,0 +1,65 @@
+{% extends "admin/base_site.html" %}
+{% block extrahead %}{{ block.super }}{% include "admin/transfers/_transfer_styles.html" %}{% endblock %}
+{% block content %}
+<div class="tx" id="job">
+  <div class="tx-hero">
+    <div><h2><i class="fas {% if job.kind == 'export' %}fa-file-export{% else %}fa-file-import{% endif %}"></i>
+      {{ job.get_kind_display }} #{{ job.pk }}{% if job.dry_run %} · dry run{% endif %}</h2>
+      <p>{{ job.original_name|default:job.file_format|upper }} · started by {{ job.created_by_name|default:"system" }} · {{ job.created_at|date:"j M Y H:i" }}{% if job.parent_id %} · confirmed from <a style="color:#fff;text-decoration:underline" href="{{ parent_url }}">#{{ job.parent_id }}</a>{% endif %}</p></div>
+    <div class="tx-acts"><a class="tx-btn" href="{{ history_url }}"><i class="fas fa-list"></i> All jobs</a>
+      <a class="tx-btn" href="{{ list_url }}">{{ noun|capfirst }}</a></div>
+  </div>
+
+  <div class="tx-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.7rem;gap:1rem;flex-wrap:wrap">
+      <span class="tx-pill" id="pill"></span><span id="meta" style="color:var(--tx-mut);font-size:.85rem"></span></div>
+    <div class="tx-bar" id="bar"><i></i></div>
+    <p id="msg" style="margin:.9rem 0 0;font-weight:600"></p>
+    <div class="tx-stats" id="stats"></div>
+    <div class="tx-acts" id="acts">
+      <a class="tx-btn pri" id="dl" href="{{ result_url }}" style="display:none"><i class="fas fa-download"></i> <span id="dlt">Download</span></a>
+      {% if job.source_file %}<a class="tx-btn" href="{{ source_url }}"><i class="fas fa-paperclip"></i> Original upload</a>{% endif %}
+      <form method="post" action="{{ confirm_url }}" id="confirm" style="display:none">{% csrf_token %}<button class="tx-btn ok" type="submit"><i class="fas fa-check"></i> Looks good – import for real</button></form>
+      <form method="post" action="{{ cancel_url }}" id="cancel" style="display:none">{% csrf_token %}<button class="tx-btn bad" type="submit"><i class="fas fa-ban"></i> Cancel</button></form>
+      {% if job.kind == 'import' %}<a class="tx-btn" id="again" style="display:none" href="{{ import_url }}"><i class="fas fa-rotate"></i> New import</a>{% endif %}
+    </div>
+  </div>
+
+  <div class="tx-card" id="errbox" style="margin-top:1rem;display:none">
+    <h3>Problem rows <span id="errn"></span></h3>
+    <div class="tx-scroll" style="max-height:420px;overflow:auto"><table class="tx-table"><thead><tr><th>Sheet row</th><th>Column</th><th>Problem</th></tr></thead><tbody id="errs"></tbody></table></div>
+    <p id="errmore" style="color:var(--tx-mut);font-size:.82rem;margin:.6rem 0 0"></p>
+  </div>
+</div>
+{{ payload|json_script:"payload" }}
+<script>
+(function(){
+ var url="{{ status_url }}",kind="{{ job.kind }}",timer=null,$=function(i){return document.getElementById(i)};
+ var COL={new:['Created','#16a34a'],update:['Updated','#0284c7'],skip:['Unchanged','#64748b'],invalid:['Invalid','#d97706'],error:['Errors','#dc2626'],exported:['Exported','#16a34a']};
+ function esc(s){var d=document.createElement('div');d.textContent=s==null?'':s;return d.innerHTML}
+ function render(p){
+  $('pill').className='tx-pill '+p.status;$('pill').textContent=p.status_label;
+  var b=$('bar');b.className='tx-bar '+(p.status==='running'?'run ':'')+p.status;b.firstElementChild.style.width=p.percent+'%';
+  var m=[p.processed.toLocaleString()+' / '+p.total.toLocaleString()+' rows ('+p.percent+'%)'];
+  if(p.elapsed)m.push('elapsed '+p.elapsed);if(p.rate)m.push(p.rate+' rows/s');if(p.eta)m.push('~'+p.eta+' left');
+  $('meta').textContent=m.join(' · ');
+  $('msg').textContent=p.message||(p.status==='pending'?'Waiting for a worker to pick this up…':'Working…');
+  var h='';Object.keys(p.totals).forEach(function(k){var c=COL[k]||[k,'#64748b'];if(p.totals[k]||k==='new'||k==='update')h+='<div class="tx-stat" style="--c:'+c[1]+'"><b>'+Number(p.totals[k]).toLocaleString()+'</b><span>'+c[0]+'</span></div>'});
+  if(p.error_count)h+='<div class="tx-stat" style="--c:#dc2626"><b>'+p.error_count.toLocaleString()+'</b><span>Problem rows</span></div>';
+  $('stats').innerHTML=h;
+  $('cancel').style.display=p.active?'':'none';
+  $('confirm').style.display=p.can_confirm?'':'none';
+  $('confirm').querySelector('button').innerHTML=p.error_count?'<i class="fas fa-check"></i> Import anyway ('+p.error_count.toLocaleString()+' problem rows will be handled per your error setting)':'<i class="fas fa-check"></i> Looks good – import for real';
+  var dl=$('dl');dl.style.display=p.has_result&&!p.active?'':'none';$('dlt').textContent=kind==='export'?'Download export':'Download failed rows (fix & re-upload)';
+  if($('again'))$('again').style.display=p.active?'none':'';
+  $('errbox').style.display=p.errors.length?'':'none';
+  if(p.errors.length){$('errn').textContent='('+p.error_count.toLocaleString()+')';
+   $('errs').innerHTML=p.errors.map(function(e){return '<tr><td>'+(e.row||'—')+'</td><td>'+(e.field?'<span class="tx-code">'+esc(e.field)+'</span>':'—')+'</td><td>'+esc(e.message)+'</td></tr>'}).join('');
+   $('errmore').textContent=p.error_count>p.errors.length?'Showing the first '+p.errors.length+'. The downloadable failed-rows file has every one.':''}
+  return p.active}
+ function tick(){fetch(url,{credentials:'same-origin',headers:{'Accept':'application/json'}}).then(function(r){return r.json()}).then(function(p){
+   if(render(p)){timer=setTimeout(tick,p.status==='pending'?1500:1000)}}).catch(function(){timer=setTimeout(tick,3000)})}
+ var init=JSON.parse($('payload').textContent);render(init);if(init.active)tick();
+})();
+</script>
+{% endblock %}

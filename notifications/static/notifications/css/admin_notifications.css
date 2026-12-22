@@ -1,0 +1,262 @@
+/* =============================================
+   Admin Notification Bell — notifications.css
+
+   ── EASY CUSTOMISATION ──────────────────────
+   TOAST POSITION : change bottom/right/top/left on #notif-toast-container
+   TOAST COLOURS  : change background on .notif-toast  (default: #2c3e50 dark slate)
+                    per-priority icon colours at the bottom of this file
+   TOAST SIZE     : change min-width / max-width on .notif-toast
+   SLIDE DIRECTION: toastIn/toastOut use translateX — swap to translateY for top/bottom
+   DURATION       : set in admin_notifications.js (search for "Auto-dismiss")
+   ============================================= */
+
+/* Bell button */
+#notification-bell-container {
+    position: relative;
+    display: inline-block;
+    margin-right: 12px;
+    vertical-align: middle;
+}
+
+#notification-bell {
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: #343a40;   /* dark icon for the light top navbar */
+    font-size: 18px;
+    padding: 4px 8px;
+    position: relative;
+    opacity: 0.9;
+    transition: opacity 0.2s;
+}
+
+#notification-bell:hover {
+    opacity: 1;
+}
+
+/* Unread badge */
+#notification-badge {
+    position: absolute;
+    top: -4px;
+    right: 0px;
+    background: #e74c3c;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    min-width: 17px;
+    height: 17px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 3px;
+    line-height: 1;
+    animation: badgePop 0.3s ease;
+}
+
+@keyframes badgePop {
+    0%   { transform: scale(0); }
+    70%  { transform: scale(1.2); }
+    100% { transform: scale(1); }
+}
+
+/* Dropdown panel */
+#notification-panel {
+    position: absolute;
+    top: 42px;
+    right: -10px;
+    width: 360px;
+    max-height: 480px;
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.15);
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: #333;
+}
+
+/* Panel header */
+#notification-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid #eee;
+    background: #f8f9fa;
+    font-weight: 600;
+    font-size: 14px;
+}
+
+#notification-header div {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+#notification-header button {
+    background: none;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    padding: 3px 8px;
+    color: #555;
+}
+
+#notification-header button:hover {
+    background: #e9ecef;
+}
+
+#notification-header a {
+    font-size: 11px;
+    color: #3498db;
+    text-decoration: none;
+}
+
+/* Scrollable list */
+#notification-list {
+    overflow-y: auto;
+    flex: 1;
+    max-height: 400px;
+}
+
+/* Individual item */
+.notif-item {
+    display: flex;
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid #f0f0f0;
+    cursor: pointer;
+    transition: background 0.15s;
+    text-decoration: none;
+    color: inherit;
+}
+
+.notif-item:hover {
+    background: #f8f9fa;
+}
+
+.notif-item.unread {
+    background: #eef7ff;
+    border-left: 3px solid #3498db;
+}
+
+.notif-item.unread:hover {
+    background: #daeeff;
+}
+
+/* Priority dot */
+.notif-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-top: 4px;
+    flex-shrink: 0;
+}
+.notif-dot.urgent  { background: #e74c3c; }
+.notif-dot.high    { background: #e67e22; }
+.notif-dot.medium  { background: #3498db; }
+.notif-dot.low     { background: #95a5a6; }
+
+.notif-body {
+    flex: 1;
+    min-width: 0;
+}
+
+.notif-title {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.notif-message {
+    font-size: 11px;
+    color: #666;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.notif-time {
+    font-size: 10px;
+    color: #aaa;
+    margin-top: 4px;
+}
+
+/* States */
+.notif-loading, .notif-empty {
+    text-align: center;
+    padding: 30px 16px;
+    color: #999;
+    font-size: 13px;
+}
+
+/* Toast popup */
+#notif-toast-container {
+    position: fixed;
+    bottom: 24px;      /* ← POSITION: change to top:24px for top placement */
+    right:  24px;      /* ← POSITION: change to left:24px for left placement */
+    z-index: 99999;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: none;
+}
+
+.notif-toast {
+    background: #2c3e50;   /* ← TOAST BACKGROUND COLOUR */
+    color: #fff;
+    border-radius: 8px;    /* ← ROUNDNESS: 0 = sharp, 16px = very round */
+    padding: 14px 18px;
+    min-width: 280px;      /* ← MIN WIDTH */
+    max-width: 380px;      /* ← MAX WIDTH */
+    box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    pointer-events: all;
+    animation: toastIn 0.35s ease;
+    cursor: pointer;
+}
+
+.notif-toast:hover {
+    background: #34495e;   /* ← HOVER BACKGROUND COLOUR */
+}
+
+/* Slide in from the right — swap translateX→translateY for top/bottom entry */
+@keyframes toastIn {
+    from { transform: translateX(120%); opacity: 0; }
+    to   { transform: translateX(0);    opacity: 1; }
+}
+
+@keyframes toastOut {
+    from { transform: translateX(0);    opacity: 1; }
+    to   { transform: translateX(120%); opacity: 0; }
+}
+
+.toast-icon {
+    font-size: 20px;
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+/* ── PRIORITY ICON COLOURS ─────────────────── */
+.toast-icon.urgent  { color: #e74c3c; }   /* ← red   */
+.toast-icon.high    { color: #e67e22; }   /* ← orange */
+.toast-icon.medium  { color: #3498db; }   /* ← blue  */
+.toast-icon.low     { color: #95a5a6; }   /* ← grey  */
+
+.toast-content { flex: 1; min-width: 0; }
+.toast-title   { font-weight: 700; font-size: 13px; }
+.toast-message { font-size: 12px; color: #ccc; margin-top: 3px; }
+.toast-close   {
+    background: none; border: none; color: #aaa;
+    cursor: pointer; font-size: 16px; padding: 0; line-height: 1;
+    flex-shrink: 0;
+}
+.toast-close:hover { color: #fff; }

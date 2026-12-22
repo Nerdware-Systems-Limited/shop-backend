@@ -5,7 +5,11 @@ from django.utils.html import format_html
 from django.utils.timezone import now
 
 from .models import Customer, Address, PasswordResetCode, ContactMessage
+from django.http import HttpResponse
 
+def customer_dashboard(request):
+    """Custom customer dashboard view"""
+    return HttpResponse("Customer Dashboard - Coming Soon")
 
 # =========================
 # Address Inline
@@ -293,5 +297,5 @@ class ContactMessageAdmin(admin.ModelAdmin):
 # =========================
 # Register Custom User Admin
 # =========================
-admin.site.unregister(User)
-admin.site.register(User, UserAdmin)
+# admin.site.unregister(User)
+# admin.site.register(User)

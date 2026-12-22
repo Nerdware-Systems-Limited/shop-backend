@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.utils.html import format_html
+from products.admin_transfers import TransferAdminMixin
 from .models import VehicleMake, InstallationJob, InstalledItem, InstallationImage, InstallationVideo
 
 
@@ -59,7 +60,7 @@ class InstallationVideoInline(admin.TabularInline):
 
 
 @admin.register(InstallationJob)
-class InstallationJobAdmin(admin.ModelAdmin):
+class InstallationJobAdmin(TransferAdminMixin, admin.ModelAdmin):
     list_display = [
         'display_title', 'vehicle_make', 'vehicle_year',
         'status_badge', 'technician', 'item_count',
@@ -151,7 +152,7 @@ class InstallationJobAdmin(admin.ModelAdmin):
     item_count.short_description = 'Items'
 
     def total_cost_display(self, obj):
-        return f"KSh {obj.total_cost:,.2f}"
+        return f"KSh {obj.total_cost:,.2f}" if obj.total_cost else '—'  # not every job has a price
     total_cost_display.short_description = 'Total'
 
     def before_after_preview(self, obj):
@@ -216,11 +217,12 @@ class InstallationJobAdmin(admin.ModelAdmin):
         length = len(obj.meta_title) if obj.meta_title else 0
         effective = obj.effective_meta_title
         color = '#4CAF50' if length <= 60 else '#FF9800' if length <= 70 else '#F44336'
-        note = '' if obj.meta_title else f' <em style="color:#999;">(will use: "{effective[:60]}…")</em>'
+        note = '' if obj.meta_title else format_html(
+            ' <em style="color:#999;">(will use: "{}…")</em>', effective[:60])
         return format_html(
             '<span style="color:{};">{}/70 characters</span>{}'
             '<br><small style="color:#666;">Google typically shows 50–60 chars on mobile, up to 70 on desktop.</small>',
-            color, length, format_html(note)
+            color, length, note
         )
     meta_title_counter.short_description = 'Title length'
 

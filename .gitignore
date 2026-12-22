@@ -19,4 +19,21 @@ __pycache__/
 *.pyd
 *.sqlite3
 *.db
+soundwaveaudio-741e9-firebase-adminsdk-fbsvc-26717ecd69.json
 venv/
+
+# Runtime artefacts
+celerybeat-schedule*
+logs/
+*.zip
+*-firebase-adminsdk-*.json
+
+# background import/export job files
+var/
+
+# Local env variants and credentials
+.env.*
+!.env.example
+firebase-credentials*.json
+*.dump
+*.sql

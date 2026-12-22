@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django_filters import rest_framework as filters
 from .models import MpesaTransaction, MpesaCallback
 
@@ -18,6 +19,7 @@ class MpesaTransactionFilter(filters.FilterSet):
     date_from = filters.DateTimeFilter(field_name='initiated_at', lookup_expr='gte')
     date_to = filters.DateTimeFilter(field_name='initiated_at', lookup_expr='lte')
     is_successful = filters.BooleanFilter(method='filter_successful')
+    search = filters.CharFilter(method='filter_search')
     
     class Meta:
         model = MpesaTransaction
@@ -26,6 +28,13 @@ class MpesaTransactionFilter(filters.FilterSet):
             'phone_number', 'order', 'customer', 'date_from', 'date_to',
             'is_successful'
         ]
+    
+    def filter_search(self, queryset, name, value):
+        return queryset.filter(
+            Q(phone_number__icontains=value)
+            | Q(mpesa_receipt_number__icontains=value)
+            | Q(account_reference__icontains=value)
+        )
     
     def filter_successful(self, queryset, name, value):
         if value:

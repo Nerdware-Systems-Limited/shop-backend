@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
+from .utils import account_users
 from .models import Customer, Address, PasswordResetCode, ContactMessage  
 from django.utils import timezone
 
@@ -14,11 +15,14 @@ class AddressSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
     
     def validate(self, attrs):
-        # Ensure country is Kenya for this system
-        if attrs.get('country', '').lower() != 'kenya':
+        # Ensure country is Kenya for this system (partial updates may omit it)
+        if 'country' in attrs and attrs['country'].strip().lower() != 'kenya':
             raise serializers.ValidationError({
                 'country': 'This system only supports Kenyan addresses'
             })
+        # County drives shipping-branch matching, so it is required when creating an address
+        if self.instance is None and not attrs.get('county', '').strip():
+            raise serializers.ValidationError({'county': 'County is required'})
         return attrs
 
 
@@ -27,11 +31,12 @@ class CustomerSerializer(serializers.ModelSerializer):
     first_name = serializers.CharField(source='user.first_name', read_only=True)
     last_name = serializers.CharField(source='user.last_name', read_only=True)
     username = serializers.CharField(source='user.username', read_only=True)
+    is_staff = serializers.BooleanField(source='user.is_staff', read_only=True)
     addresses = AddressSerializer(many=True, read_only=True)
     
     class Meta:
         model = Customer
-        fields = ['id', 'username', 'email', 'first_name', 'last_name', 
+        fields = ['id', 'username', 'email', 'first_name', 'last_name', 'is_staff',
                   'phone', 'date_of_birth', 'profile_image', 'loyalty_points', 
                   'addresses', 'created_at', 'updated_at']
         read_only_fields = ['id', 'loyalty_points', 'created_at', 'updated_at']
@@ -57,7 +62,7 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
         if attrs['password'] != attrs['password2']:
             raise serializers.ValidationError({"password": "Password fields didn't match."})
         
-        if User.objects.filter(email=attrs['email']).exists():
+        if account_users(attrs['email']).exists():
             raise serializers.ValidationError({"email": "Email already exists."})
         
         return attrs
@@ -142,9 +147,8 @@ class PasswordResetRequestSerializer(serializers.Serializer):
     
     def validate(self, attrs):
         email = attrs.get('email')
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
+        user = account_users(email).first()
+        if user is None:
             # Don't reveal if user exists for security
             raise serializers.ValidationError({
                 "email": "If an account exists with this email, a reset code will be sent."

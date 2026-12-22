@@ -1,0 +1,183 @@
+
+{% extends "admin/change_list.html" %}
+{% load i18n %}
+
+{% block extrastyle %}
+  {{ block.super }}
+
+  <style>
+    /* Toolbar container */
+    .transfer-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      padding: 5px;
+      background: var(--body-bg, #f8fafc);
+      border: 1px solid var(--border-color, #e2e8f0);
+      border-radius: 9px;
+    }
+
+    /* Base button */
+    .transfer-actions .btn-tool-quiet {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 8px 13px !important;
+      border: 1px solid transparent !important;
+      border-radius: 6px !important;
+
+      font-size: 0.85rem;
+      font-weight: 600;
+      line-height: 1.2;
+      text-decoration: none !important;
+
+      transition: background-color .18s ease,
+                  border-color .18s ease,
+                  color .18s ease,
+                  box-shadow .18s ease,
+                  transform .18s ease;
+    }
+
+    .transfer-actions .btn-tool-quiet i {
+      font-size: 0.9rem;
+    }
+
+    /* EXPORT - Blue */
+    .transfer-actions .btn-export {
+      color: #fff !important;
+      background: #2563eb !important;
+      border-color: #2563eb !important;
+    }
+
+    .transfer-actions .btn-export:hover {
+      color: #fff !important;
+      background: #1d4ed8 !important;
+      border-color: #1d4ed8 !important;
+      box-shadow: 0 3px 8px rgba(37, 99, 235, .22);
+      transform: translateY(-1px);
+    }
+
+    /* IMPORT - Green */
+    .transfer-actions .btn-import {
+      color: #fff !important;
+      background: #16a34a !important;
+      border-color: #16a34a !important;
+    }
+
+    .transfer-actions .btn-import:hover {
+      color: #fff !important;
+      background: #15803d !important;
+      border-color: #15803d !important;
+      box-shadow: 0 3px 8px rgba(22, 163, 74, .22);
+      transform: translateY(-1px);
+    }
+
+    /* JOBS - Neutral slate */
+    .transfer-actions .btn-jobs {
+      color: #334155 !important;
+      background: #f1f5f9 !important;
+      border-color: #cbd5e1 !important;
+    }
+
+    .transfer-actions .btn-jobs:hover {
+      color: #fff !important;
+      background: #475569 !important;
+      border-color: #475569 !important;
+      box-shadow: 0 3px 8px rgba(71, 85, 105, .2);
+      transform: translateY(-1px);
+    }
+
+    /* Running jobs counter */
+    .transfer-actions .job-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 6px;
+      border-radius: 20px;
+      background: #dbeafe;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      font-size: 0.7rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .transfer-actions .btn-jobs:hover .job-count {
+      background: #fff;
+      color: #334155;
+      border-color: #fff;
+    }
+
+    /* Keyboard focus */
+    .transfer-actions .btn-tool-quiet:focus-visible {
+      outline: 3px solid rgba(59, 130, 246, .35);
+      outline-offset: 2px;
+    }
+
+    /* Active state */
+    .transfer-actions .btn-tool-quiet:active {
+      transform: translateY(0);
+      box-shadow: none;
+    }
+
+    /* Mobile */
+    @media (max-width: 767px) {
+      .transfer-actions {
+        display: flex;
+        width: 100%;
+        gap: 5px;
+      }
+
+      .transfer-actions .btn-tool-quiet {
+        flex: 1;
+        padding: 9px 8px !important;
+        font-size: 0.8rem;
+      }
+    }
+  </style>
+{% endblock %}
+
+
+{% block object-tools-items %}
+  <div class="btn-group transfer-actions"
+       role="group"
+       aria-label="{% translate 'Data transfer' %}">
+
+    {% if can_export %}
+      <a href="{{ transfer_export_url }}{{ cl.get_query_string }}"
+         class="btn btn-tool-quiet btn-export">
+        <i class="fas fa-file-export" aria-hidden="true"></i>
+        {% translate 'Export' %}
+      </a>
+    {% endif %}
+
+    {% if can_import %}
+      <a href="{{ transfer_import_url }}"
+         class="btn btn-tool-quiet btn-import">
+        <i class="fas fa-file-import" aria-hidden="true"></i>
+        {% translate 'Import' %}
+      </a>
+    {% endif %}
+
+    <a href="{{ transfer_history_url }}"
+       class="btn btn-tool-quiet btn-jobs">
+      <i class="fas fa-clock-rotate-left" aria-hidden="true"></i>
+      {% translate 'Jobs' %}
+
+      {% if transfer_active %}
+        <span class="job-count"
+              title="{% translate 'Jobs running' %}">
+          {{ transfer_active }}
+        </span>
+      {% endif %}
+    </a>
+
+  </div>
+
+  {{ block.super }}
+{% endblock %}

@@ -13,7 +13,7 @@ class InstallationJobFilter(django_filters.FilterSet):
     # Job filters
     status = django_filters.ChoiceFilter(choices=InstallationJob.STATUS_CHOICES)
     is_featured = django_filters.BooleanFilter(field_name='is_featured')
-    technician = django_filters.CharFilter(field_name='technician', lookup_expr='icontains')
+    technician = django_filters.CharFilter(method='filter_by_technician')
 
     # Date filters
     date_from = django_filters.DateFilter(field_name='job_date', lookup_expr='gte')
@@ -25,6 +25,13 @@ class InstallationJobFilter(django_filters.FilterSet):
     class Meta:
         model = InstallationJob
         fields = ['status', 'is_featured', 'vehicle_make', 'vehicle_year']
+
+    def filter_by_technician(self, queryset, name, value):
+        """Staff only: otherwise filtering would reveal who did which job."""
+        user = getattr(self.request, 'user', None)
+        if not (user and user.is_staff):
+            return queryset
+        return queryset.filter(technician__icontains=value)
 
     def filter_by_item_category(self, queryset, name, value):
         """Filter jobs that contain at least one item of the given category"""

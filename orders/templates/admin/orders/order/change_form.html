@@ -1,0 +1,33 @@
+{% extends "admin/change_form.html" %}
+
+{# ──────────────────────────────────────────────────────────────────────────── #}
+{#  orders/templates/admin/orders/order/change_form.html                        #}
+{#                                                                               #}
+{#  Extends the standard Django admin change-form and injects a green           #}
+{#  "Download PDF Receipt" button into the object-tools toolbar.                #}
+{#  The pdf_url context variable is supplied by OrderAdmin.change_view().       #}
+{# ──────────────────────────────────────────────────────────────────────────── #}
+
+{% block object-tools-items %}
+  {{ block.super }}
+
+  {% if pdf_url %}
+  <li>
+    <a href="{{ pdf_url }}"
+       target="_blank"
+       style="
+         display: inline-block;
+         background: #1DB954;
+         color: #fff;
+         padding: 6px 16px;
+         border-radius: 6px;
+         font-weight: bold;
+         font-size: 13px;
+         text-decoration: none;
+         letter-spacing: 0.02em;
+       ">
+      ⬇&nbsp; Download PDF Receipt
+    </a>
+  </li>
+  {% endif %}
+{% endblock %}

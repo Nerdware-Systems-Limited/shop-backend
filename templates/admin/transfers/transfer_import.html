@@ -1,0 +1,51 @@
+{% extends "admin/base_site.html" %}
+{% block extrahead %}{{ block.super }}{% include "admin/transfers/_transfer_styles.html" %}{% endblock %}
+{% block content %}
+<div class="tx">
+  <div class="tx-hero">
+    <div><h2><i class="fas fa-file-import"></i> Import {{ noun }}</h2>
+      <p>Upload a sheet, validate it with a dry run, then confirm. Rows are matched by <b>{{ config.match_on }}</b>: existing {{ noun }} update, new ones are created.</p></div>
+    <a class="tx-btn" href="{{ history_url }}"><i class="fas fa-clock-rotate-left"></i> Job history</a>
+  </div>
+  <ol class="tx-steps"><li class="on">Upload</li><li>Dry run (preview)</li><li>Confirm &amp; import</li></ol>
+  {% if active_job %}<div class="tx-note" style="--c:var(--tx-warn)">Import <a href="{{ active_job_url }}">#{{ active_job.pk }}</a> is still running. New imports are blocked until it finishes, so two sheets can't fight over the same {{ noun }}.</div>{% endif %}
+  {% if form.errors %}<div class="tx-note" style="--c:var(--tx-bad)">{% for f, errs in form.errors.items %}{% for e in errs %}{{ e }} {% endfor %}{% endfor %}</div>{% endif %}
+  <form method="post" enctype="multipart/form-data" id="imp">{% csrf_token %}
+    <div class="tx-grid tx-g2">
+      <div class="tx-card"><h3>Your file</h3>
+        <label class="tx-drop" id="drop" for="file"><i class="fas fa-cloud-arrow-up"></i>
+          <div class="nm" id="nm">Drop a .xlsx, .csv or .json here, or click to browse</div>
+          <small style="color:var(--tx-mut)">Max {{ max_mb }} MB · first row = column headers</small></label>
+        <input type="file" id="file" name="file" accept=".xlsx,.csv,.json" required style="display:none">
+        <p style="margin:1rem 0 .3rem;font-size:.85rem">Don't have a sheet yet? Start from a template with one worked example row:</p>
+        <div class="tx-acts">{% for url, label in template_urls %}<a class="tx-btn" href="{{ url }}"><i class="fas fa-download"></i> {{ label }}</a>{% endfor %}</div>
+        <details style="margin-top:1rem"><summary style="cursor:pointer;font-weight:600">Supported columns ({{ columns|length }})</summary>
+          <p style="margin-top:.6rem;line-height:2">{% for c in columns %}<span class="tx-code">{{ c }}</span> {% endfor %}</p>
+          <p style="font-size:.82rem;color:var(--tx-mut)">Matched by <b>{{ config.match_on }}</b>. {{ config.import_hint }}</p></details>
+      </div>
+      <div class="tx-card"><h3>Options</h3>
+        <label class="tx-sw"><input type="checkbox" name="dry_run" checked><span><b>Dry run first (recommended)</b><small>Validates every row and shows what would change. Nothing is saved{% if config.has_images %}, no images are downloaded{% endif %}. You confirm on the next screen.</small></span></label>
+        {% if config.has_images %}
+        <label class="tx-sw"><input type="checkbox" name="skip_images"><span><b>Don't download images</b><small>Much faster when the sheet has many image URLs.</small></span></label>
+        {% endif %}
+        <div class="tx-sw" style="display:block"><b>If some rows have errors</b>
+          <div class="tx-seg" style="margin-top:.5rem">
+            <label class="tx-opt"><input type="radio" name="on_error" value="skip" checked><b>Skip bad rows</b><small>Import the rest</small></label>
+            <label class="tx-opt"><input type="radio" name="on_error" value="abort"><b>All or nothing</b><small>Roll everything back</small></label></div></div>
+        <button class="tx-btn pri" type="submit" style="width:100%;margin-top:1rem" {% if active_job %}disabled{% endif %}><i class="fas fa-rocket"></i> <span id="go">Queue dry run</span></button>
+      </div>
+    </div>
+  </form>
+</div>
+<script>
+(function(){
+ var inp=document.getElementById('file'),drop=document.getElementById('drop'),nm=document.getElementById('nm'),dry=document.querySelector('[name=dry_run]'),go=document.getElementById('go');
+ function show(){if(inp.files.length){var f=inp.files[0];nm.textContent=f.name+' · '+(f.size/1024<1024?Math.round(f.size/1024)+' KB':(f.size/1048576).toFixed(1)+' MB')}}
+ inp.onchange=show;
+ ['dragenter','dragover'].forEach(function(e){drop.addEventListener(e,function(ev){ev.preventDefault();drop.classList.add('over')})});
+ ['dragleave','drop'].forEach(function(e){drop.addEventListener(e,function(ev){ev.preventDefault();drop.classList.remove('over')})});
+ drop.addEventListener('drop',function(ev){if(ev.dataTransfer.files.length){inp.files=ev.dataTransfer.files;show()}});
+ dry.onchange=function(){go.textContent=dry.checked?'Queue dry run':'Import now'};
+})();
+</script>
+{% endblock %}

@@ -35,7 +35,7 @@ packaging==25.0
 pandas==2.3.3
 Pillow>=10.2.0
 prompt_toolkit==3.0.52
-psycopg2-binary==2.9.9
+psycopg2-binary
 PyJWT==2.10.1
 python-dateutil==2.9.0.post0
 python-decouple==3.8
@@ -61,3 +61,8 @@ celery==5.3.4
 redis==5.0.1
 django-celery-beat==2.5.0
 django-celery-results==2.5.1
+django-jazzmin
+firebase-admin
+reportlab
+anthropic>=1.0.0
+openpyxl==3.1.5

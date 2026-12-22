@@ -391,70 +391,6 @@ SoundWaveAudio Team
         raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
 
 
-@shared_task
-def auto_approve_verified_reviews():
-    """
-    Auto-approve reviews from verified purchases with 3+ stars.
-    Runs daily via Celery Beat.
-    
-    Returns:
-        str: Success message with count
-    """
-    try:
-        # Get pending reviews from verified purchases with 3+ rating
-        pending_verified_reviews = Review.objects.filter(
-            is_approved=False,
-            is_verified_purchase=True,
-            rating__gte=3
-        )
-        
-        approved_count = 0
-        
-        for review in pending_verified_reviews:
-            review.is_approved = True
-            review.save()
-            
-            # Send approval notification
-            send_review_approval_notification.delay(review.id)
-            
-            approved_count += 1
-        
-        logger.info(f"Auto-approved {approved_count} verified reviews")
-        return f"Auto-approved {approved_count} verified reviews"
-    
-    except Exception as exc:
-        logger.error(f"Failed to auto-approve reviews: {exc}", exc_info=True)
-        raise
-
-
-@shared_task
-def cleanup_spam_reviews():
-    """
-    Detect and remove spam/duplicate reviews.
-    Runs weekly via Celery Beat.
-    
-    Returns:
-        str: Success message with count
-    """
-    try:
-        # Find potential spam (very short reviews, 1-star with minimal text)
-        spam_candidates = Review.objects.filter(
-            is_approved=False,
-            rating=1,
-            comment__regex=r'^.{0,10}$'  # Less than 10 characters
-        )
-        
-        deleted_count = spam_candidates.count()
-        spam_candidates.delete()
-        
-        logger.info(f"Cleaned up {deleted_count} potential spam reviews")
-        return f"Cleaned up {deleted_count} potential spam reviews"
-    
-    except Exception as exc:
-        logger.error(f"Failed to cleanup spam reviews: {exc}", exc_info=True)
-        raise
-
-
 # ============================================================================
 # PRODUCT ANALYTICS TASKS
 # ============================================================================
@@ -488,21 +424,31 @@ def generate_product_performance_report():
         no_sales = Product.objects.filter(is_active=True).exclude(
             orderitem__order__created_at__date__gte=thirty_days_ago
         ).count()
-        
-        # Products with low ratings
-        low_rated = Product.objects.filter(
-            reviews__is_approved=True
-        ).annotate(
-            avg_rating=Avg('reviews__rating')
+
+        # Low-rated products (average of approved reviews < 3 stars)
+        low_rated_count = Product.objects.filter(is_active=True).annotate(
+            avg_rating=Avg('reviews__rating', filter=Q(reviews__is_approved=True))
         ).filter(avg_rating__lt=3).count()
-        
+
+        # New arrivals count
+        new_arrivals_count = Product.objects.filter(
+            is_new_arrival=True,
+            is_active=True
+        ).count()
+
+        # Products on sale
+        on_sale_count = Product.objects.filter(
+            is_on_sale=True,
+            is_active=True
+        ).count()
+
         report = {
             'date': today.isoformat(),
-            'top_sellers': list(top_sellers.values(
-                'name', 'sku', 'units_sold', 'revenue'
-            )),
+            'top_sellers': list(top_sellers.values('name', 'sku', 'units_sold', 'revenue')),
             'no_sales_count': no_sales,
-            'low_rated_count': low_rated,
+            'low_rated_count': low_rated_count,
+            'new_arrivals_count': new_arrivals_count,  # NEW
+            'on_sale_count': on_sale_count,  # NEW
             'total_active_products': Product.objects.filter(is_active=True).count(),
         }
         
@@ -827,18 +773,6 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': crontab(day_of_week=1, hour=3, minute=0),
     },
     
-    # Auto-approve verified reviews daily at 2 AM
-    'auto-approve-verified-reviews': {
-        'task': 'products.tasks.auto_approve_verified_reviews',
-        'schedule': crontab(hour=2, minute=0),
-    },
-    
-    # Cleanup spam reviews weekly
-    'cleanup-spam-reviews': {
-        'task': 'products.tasks.cleanup_spam_reviews',
-        'schedule': crontab(day_of_week=0, hour=3, minute=0),
-    },
-    
     # Product performance report daily at 11 PM
     'generate-product-performance-report': {
         'task': 'products.tasks.generate_product_performance_report',
@@ -864,3 +798,21 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 """
+
+# ============================================================================
+# ADMIN IMPORT / EXPORT (run in the background, tracked by ProductTransferJob)
+# ============================================================================
+
+@shared_task(bind=True, name='products.tasks.run_product_transfer', soft_time_limit=3600, time_limit=3900)
+def run_product_transfer(self, job_id):
+    """Run one catalogue import or export job; progress is written to the job as it goes."""
+    from .transfers import execute_job
+    job = execute_job(job_id, task_id=self.request.id or '')
+    return {'job': job.pk, 'status': job.status, 'message': job.message}
+
+
+@shared_task(name='products.tasks.purge_old_transfer_jobs')
+def purge_old_transfer_jobs():
+    """Remove finished import/export jobs and their files after the retention window."""
+    from .transfers import purge_old_jobs
+    return purge_old_jobs()

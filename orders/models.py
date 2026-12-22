@@ -1,4 +1,5 @@
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils import timezone
 from django.core.mail import send_mail
@@ -31,6 +32,11 @@ class Order(models.Model):
         ('cancelled', 'Cancelled'),
     ]
     
+    # Cancelled/refunded orders have released their stock, so they cannot be revived
+    CLOSED_STATUSES = ('cancelled', 'refunded')
+    # Goods are still on the premises in these statuses (on_hold only if never shipped)
+    UNSHIPPED_STATUSES = ('pending', 'confirmed', 'processing', 'ready_to_ship', 'on_hold')
+
     PAYMENT_METHODS = [
         ('MPesa', 'M-Pesa'),
         ('PayPal', 'PayPal'),
@@ -66,6 +72,13 @@ class Order(models.Model):
     estimated_delivery = models.DateTimeField(null=True, blank=True)
     shipped_date = models.DateTimeField(null=True, blank=True)
     delivered_date = models.DateTimeField(null=True, blank=True)
+    shipping_branch = models.ForeignKey(
+        'ShippingBranch',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='orders',
+    )
 
     # M-Pesa integration fields
     mpesa_checkout_request_id = models.CharField(
@@ -129,14 +142,60 @@ class Order(models.Model):
             self.estimated_delivery = timezone.now() + timedelta(days=3)
         
         # Update timestamps based on status
-        if self.status == 'paid' and not self.paid_at:
+        if self.payment_status == 'paid' and not self.paid_at:
             self.paid_at = timezone.now()
         elif self.status == 'cancelled' and not self.cancelled_at:
             self.cancelled_at = timezone.now()
         elif self.status == 'refunded' and not self.refunded_at:
             self.refunded_at = timezone.now()
-        
-        super().save(*args, **kwargs)
+        if self.status == 'shipped' and not self.shipped_date:
+            self.shipped_date = timezone.now()
+
+        if not self.pk:
+            return super().save(*args, **kwargs)
+
+        if self.status not in self.CLOSED_STATUSES:
+            self._check_transition(self._stored_state(), self.status)
+            return super().save(*args, **kwargs)
+
+        # Closing an order: stock goes back here, so every route (API, Django admin, Celery, chatbot)
+        # does it. The row lock means two simultaneous cancellations cannot both restock.
+        with transaction.atomic():
+            old = self._stored_state(lock=True)
+            self._check_transition(old, self.status)
+            super().save(*args, **kwargs)
+            if (old and old['status'] in self.UNSHIPPED_STATUSES and not old['shipped_date']
+                    and not getattr(self, '_skip_restock', False)):
+                self._return_items_to_stock()
+
+    def _stored_state(self, lock=False):
+        queryset = Order.objects.select_for_update() if lock else Order.objects
+        return queryset.filter(pk=self.pk).values('status', 'shipped_date').first()
+
+    @classmethod
+    def transition_allowed(cls, old_status, new_status):
+        if old_status not in cls.CLOSED_STATUSES or new_status == old_status:
+            return True
+        return old_status == 'cancelled' and new_status == 'refunded'
+
+    def _check_transition(self, old, new_status):
+        if old and not self.transition_allowed(old['status'], new_status):
+            raise ValidationError(f"A {old['status']} order cannot be changed to {new_status}.")
+
+    def clean(self):
+        super().clean()
+        if self.pk:
+            self._check_transition(self._stored_state(), self.status)  # shows as a form error in admin
+
+    def _return_items_to_stock(self):
+        from products.models import Product
+
+        quantities = {}
+        for product_id, quantity in self.items.values_list('product_id', 'quantity'):
+            quantities[product_id] = quantities.get(product_id, 0) + quantity
+        for product in Product.objects.select_for_update().filter(pk__in=quantities).order_by('pk'):
+            product.stock_quantity += quantities[product.pk]
+            product.save(update_fields=['stock_quantity'])  # products.signals mirrors this to the warehouses
 
     def __str__(self):
         if self.customer:
@@ -165,12 +224,27 @@ class Order(models.Model):
         return sum(item.product.weight * item.quantity for item in self.items.all() if item.product.weight)
 
     def calculate_totals(self):
-        """Recalculate order totals from items"""
+        """Recalculate order totals from items.
+ 
+        Uses queryset .update() instead of .save() to avoid re-triggering
+        post_save signals (which would cause infinite recursion when an
+        OrderItem save calls this method).
+        """
         subtotal = sum(item.total for item in self.items.all())
+        tax_amount = subtotal * (Decimal(str(self.tax_rate)) / 100)
+        total = subtotal + tax_amount + self.shipping_cost - self.discount_amount
+ 
+        # Update in-memory values so callers see fresh data
         self.subtotal = subtotal
-        self.tax_amount = subtotal * (self.tax_rate / 100)
-        self.total = subtotal + self.tax_amount + self.shipping_cost - self.discount_amount
-        self.save()
+        self.tax_amount = tax_amount
+        self.total = total
+ 
+        # Write to DB without triggering signals or full model validation
+        Order.objects.filter(pk=self.pk).update(
+            subtotal=subtotal,
+            tax_amount=tax_amount,
+            total=total,
+        )
 
 
 class OrderItem(models.Model):
@@ -204,8 +278,10 @@ class OrderItem(models.Model):
         verbose_name_plural = 'Order Items'
 
     def save(self, *args, **kwargs):
-        # Calculate total for this line item
-        self.total = (self.price * self.quantity) - self.discount
+        # `price` is the unit price actually charged (already net of any sale discount);
+        # `discount` is the per-unit saving vs `original_price`, kept for display/reporting only.
+        # Subtracting it again here under-billed every discounted line.
+        self.total = self.price * self.quantity
         
         # Generate download key for digital products
         try:
@@ -377,3 +453,57 @@ class OrderNote(models.Model):
 
     def __str__(self):
         return f"Note for {self.order.order_number} by {self.user}"
+
+class ShippingBranch(models.Model):
+    """
+    A delivery branch belonging to a ShippingMethod.
+    Stores per-branch rate, contact details, and weight-based pricing.
+    One ShippingMethod (e.g. "G4S Kenya Standard") → many ShippingBranches.
+    """
+    shipping_method = models.ForeignKey(
+        ShippingMethod,
+        on_delete=models.CASCADE,
+        related_name='branches',
+    )
+    branch = models.CharField(max_length=100)
+ 
+    # Pricing (KES, 0–5 kg base weight)
+    rate              = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    fuel_surcharge    = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    vat               = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    total             = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    excess_per_kg     = models.DecimalField(
+        max_digits=10, decimal_places=2, default=65,
+        help_text="Extra charge per kg above 5 kg"
+    )
+ 
+    # Contact
+    phone   = models.JSONField(default=list, blank=True,
+                               help_text='List of phone numbers, e.g. ["0722 200561"]')
+    email   = models.EmailField(blank=True)
+ 
+    is_active = models.BooleanField(default=True)
+ 
+    class Meta:
+        ordering = ['branch']
+        unique_together = ('shipping_method', 'branch')
+        verbose_name = 'Shipping Branch'
+        verbose_name_plural = 'Shipping Branches'
+ 
+    def __str__(self):
+        return f"{self.shipping_method.carrier} — {self.branch}"
+
+class OrdersReport(Order):
+    """
+    Proxy model used solely to register a separate admin page
+    for the Reports Dashboard.
+ 
+    No new DB table is created (proxy=True).
+    It lives in the admin sidebar as "Orders Report" under the
+    Orders app, separate from the Orders changelist.
+    """
+ 
+    class Meta:
+        proxy = True
+        verbose_name        = "Orders Report"
+        verbose_name_plural = "Orders Reports"

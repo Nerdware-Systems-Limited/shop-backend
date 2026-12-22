@@ -1,3 +1,4 @@
+from django.db.models import F
 import secrets
 import string
 from django.core.mail import send_mail, EmailMultiAlternatives
@@ -181,6 +182,8 @@ def send_loyalty_points_email(user, points_added, total_points, reason):
             'support_email': settings.SUPPORT_EMAIL,
             'site_url': frontend_url,
         }
+
+        print(f"Context for loyalty points email: {context}")  # Debugging statement
         
         # Render HTML email
         html_message = render_to_string('loyalty_points_notification.html', context)
@@ -425,3 +428,17 @@ def format_currency(amount, currency='KSh'):
         return f"{currency} {amount:,.2f}"
     except (ValueError, TypeError):
         return f"{currency} 0.00"
+
+
+def account_users(email):
+    """
+    Users that are real accounts for this email, best match first.
+
+    Guest checkout creates an inactive "guest_<email>" User with the same
+    email (see orders.serializers), so email alone does not identify a user.
+    """
+    return (
+        User.objects.filter(email__iexact=email)
+        .exclude(username__startswith='guest_', is_active=False)
+        .order_by('-is_active', F('last_login').desc(nulls_last=True), 'id')
+    )

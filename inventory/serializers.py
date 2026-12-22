@@ -358,4 +358,7 @@ class BulkStockUpdateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     "Each update must have product_id, warehouse_id, and quantity"
                 )
+            qty = update['quantity']
+            if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
+                raise serializers.ValidationError("quantity must be a non-negative integer")
         return value

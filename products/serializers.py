@@ -4,6 +4,25 @@ from django.utils import timezone
 from .models import Category, Brand, Product, ProductImage, Review
 
 
+def _is_staff(serializer):
+    user = getattr(serializer.context.get('request'), 'user', None)
+    return bool(user and user.is_staff)
+
+
+def _category_tree(context):
+    """Active categories with product counts, loaded once per response instead of once per category."""
+    if '_category_tree' not in context:
+        categories = Category.objects.filter(is_active=True).annotate(
+            active_product_count=models.Count('products', filter=models.Q(products__is_active=True))
+        ).order_by('display_order', 'name')
+        counts, children = {}, {}
+        for category in categories:
+            counts[category.pk] = category.active_product_count
+            children.setdefault(category.parent_id, []).append(category)
+        context['_category_tree'] = counts, children
+    return context['_category_tree']
+
+
 # ============================================================================
 # CATEGORY SERIALIZERS
 # ============================================================================
@@ -23,15 +42,13 @@ class CategorySerializer(serializers.ModelSerializer):
         read_only_fields = ['slug', 'created_at', 'updated_at']
 
     def get_children(self, obj):
-        if obj.children.exists():
-            return CategorySerializer(
-                obj.children.filter(is_active=True).order_by('display_order', 'name'), 
-                many=True
-            ).data
-        return []
+        children = _category_tree(self.context)[1].get(obj.pk, [])
+        return CategorySerializer(children, many=True, context=self.context).data
 
     def get_product_count(self, obj):
-        return obj.products.filter(is_active=True).count()
+        count = _category_tree(self.context)[0].get(obj.pk)
+        # Inactive categories are not in the tree
+        return obj.products.filter(is_active=True).count() if count is None else count
 
 
 class CategoryCreateUpdateSerializer(serializers.ModelSerializer):
@@ -74,7 +91,9 @@ class BrandSerializer(serializers.ModelSerializer):
         read_only_fields = ['slug', 'created_at']
 
     def get_product_count(self, obj):
-        return obj.products.filter(is_active=True).count()
+        # Annotated by BrandViewSet; counted here when a brand is nested elsewhere
+        count = getattr(obj, 'active_product_count', None)
+        return obj.products.filter(is_active=True).count() if count is None else count
 
 
 class BrandCreateUpdateSerializer(serializers.ModelSerializer):
@@ -137,6 +156,12 @@ class ReviewSerializer(serializers.ModelSerializer):
             'is_verified_purchase', 'is_approved', 'helpful_count',
             'created_at', 'updated_at'
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not _is_staff(self):  # reviews are public; reviewer emails are not
+            data.pop('customer_email', None)
+        return data
 
     def validate_rating(self, value):
         """Ensure rating is between 1 and 5"""
@@ -311,6 +336,12 @@ class ProductDetailSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['slug', 'view_count', 'popularity_score', 'created_at', 'updated_at']
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not _is_staff(self):
+            data.pop('cost_price', None)
+        return data
+
     def get_average_rating(self, obj):
         """Calculate average rating from approved reviews"""
         # Use prefetched reviews if available
@@ -337,7 +368,7 @@ class ProductDetailSerializer(serializers.ModelSerializer):
         else:
             reviews = obj.reviews.filter(is_approved=True)
         
-        return ReviewSerializer(reviews, many=True).data
+        return ReviewSerializer(reviews, many=True, context=self.context).data
     
     def get_badges(self, obj):
         """Return list of active badges"""
@@ -373,6 +404,9 @@ class ProductDetailSerializer(serializers.ModelSerializer):
     def get_warehouse_stock_summary(self, obj):
         """Get warehouse stock summary if available"""
         summary = obj.warehouse_stock_summary
+        if summary and not _is_staff(self):
+            # The storefront only shows how many locations; quantities are internal
+            return {'warehouse_count': summary.get('warehouse_count', 0)}
         if summary:
             return {
                 'total_quantity': summary.get('total_quantity', 0),

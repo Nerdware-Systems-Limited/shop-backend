@@ -1,0 +1,175 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+{% load static %}
+
+{% comment %}
+Global admin chrome only: favicon, notification styles/bell, theme-mode helpers.
+The dashboard lives in admin/index.html (single source) and heavy libs (Plotly) load only there.
+Font Awesome 6 is already pulled in via custom_admin.css (@import), so no <link> here.
+{% endcomment %}
+
+{% block extrahead %}
+{{ block.super }}
+<link rel="icon" type="image/x-icon" href="{% static 'favicon.ico' %}">
+<link rel="stylesheet" href="{% static 'notifications/css/admin_notifications.css' %}">
+<script src="{% static 'admin/js/custom_admin.js' %}" defer></script>
+{% endblock %}
+
+{% block extrajs %}
+{{ block.super }}
+
+{% comment %}Notification bell. Jazzmin 3's base.html has no nav-global block, so the markup lives in a template element and the script below inserts it into the navbar.{% endcomment %}
+<template id="notification-bell-template">
+<div id="notification-bell-container">
+    <button id="notification-bell"
+            onclick="toggleNotificationPanel()"
+            title="Notifications">
+        <i class="fas fa-bell"></i>
+        {% if unread_notification_count > 0 %}
+        <span id="notification-badge">
+            {{ unread_notification_count|default:0 }}
+        </span>
+        {% else %}
+        <span id="notification-badge" style="display:none;">0</span>
+        {% endif %}
+    </button>
+
+    {# Dropdown panel #}
+    <div id="notification-panel" style="display:none;">
+        <div id="notification-header">
+            <span><i class="fas fa-bell"></i> Notifications</span>
+            <div>
+                <button id="enable-push-btn" onclick="enablePushNotifications()" style="display:none;">Enable push</button>
+                <button onclick="markAllRead()">Mark all read</button>
+                <a href="{% url 'admin:notifications_adminnotification_changelist' %}">
+                    View all
+                </a>
+            </div>
+        </div>
+        <div id="notification-list">
+            <div class="notif-loading">
+                <i class="fas fa-spinner fa-spin"></i> Loading…
+            </div>
+        </div>
+    </div>
+</div>
+</template>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var host = document.querySelector('.app-header .navbar-nav.ms-auto');
+    var tpl = document.getElementById('notification-bell-template');
+    if (!host || !tpl || document.getElementById('notification-bell-container')) return;
+    var li = document.createElement('li');
+    li.className = 'nav-item d-flex align-items-center';
+    li.appendChild(tpl.content.cloneNode(true));
+    host.insertBefore(li, host.firstChild);
+});
+</script>
+
+{# Firebase SDK (compat build for service worker) #}
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
+
+{# Pass Firebase config from Django settings (json_script escapes it safely; no Python repr in JS) #}
+{{ FIREBASE_CONFIG|json_script:"firebase-config" }}
+<script>
+window.FIREBASE_CONFIG = JSON.parse(document.getElementById('firebase-config').textContent);
+window.FIREBASE_VAPID_KEY = "{{ FIREBASE_VAPID_KEY }}";
+window.NOTIFICATIONS_REGISTER_URL = "{% url 'notifications:register_device' %}";
+window.CSRF_TOKEN = "{{ csrf_token }}";
+</script>
+
+{# Notification polling + toast logic #}
+<script src="{% static 'notifications/js/admin_notifications.js' %}"></script>
+
+{# Firebase token registration (only for staff users) #}
+<script>
+(function () {
+    {% if user.is_authenticated and user.is_staff %}
+    var messaging = null;
+
+    function setupMessaging() {
+        try {
+            if (!firebase.apps.length) {
+                firebase.initializeApp(window.FIREBASE_CONFIG);
+            }
+            messaging = firebase.messaging();
+        } catch (e) {
+            console.error('Firebase init error:', e);
+            return;
+        }
+
+        messaging.getToken({ vapidKey: window.FIREBASE_VAPID_KEY })
+            .then(function (token) {
+                if (!token) {
+                    console.warn('No FCM token received.');
+                    return;
+                }
+
+                // Register token with backend
+                fetch(window.NOTIFICATIONS_REGISTER_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': window.CSRF_TOKEN,
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        token: token,
+                        device_type: 'web',
+                        device_name: navigator.userAgent.substring(0, 100),
+                    }),
+                })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    if (data.success) console.info('FCM token registered.');
+                })
+                .catch(function (err) {
+                    console.error('Token registration error:', err);
+                });
+            })
+            .catch(function (err) {
+                console.error('getToken error:', err);
+            });
+
+        // Foreground push: the poller is the only thing that renders toasts (it dedupes
+        // against the DB rows), so just ask it to check right now instead of showing a second one.
+        messaging.onMessage(function () {
+            if (typeof window.pollNotificationsNow === 'function') {
+                window.pollNotificationsNow();
+            }
+        });
+    }
+
+    // Browsers only honour (and increasingly only allow) a permission prompt that follows a user
+    // gesture, so the prompt hangs off a button instead of firing on every page load.
+    window.enablePushNotifications = function () {
+        Notification.requestPermission().then(function (permission) {
+            if (permission === 'granted') {
+                var btn = document.getElementById('enable-push-btn');
+                if (btn) btn.style.display = 'none';
+                setupMessaging();
+            } else {
+                console.warn('Notification permission not granted:', permission);
+            }
+        });
+    };
+
+    document.addEventListener('DOMContentLoaded', function () {
+        if (!window.FIREBASE_CONFIG || !window.FIREBASE_CONFIG.apiKey) {
+            console.warn('Firebase config not set — push notifications disabled.');
+            return;
+        }
+        if (!('Notification' in window)) return;
+
+        if (Notification.permission === 'granted') {
+            setupMessaging();            // already allowed: refresh/register the token silently
+        } else if (Notification.permission === 'default') {
+            var btn = document.getElementById('enable-push-btn');
+            if (btn) btn.style.display = '';
+        }                                // 'denied': nothing we can do from the page
+    });
+    {% endif %}
+}());
+</script>
+{% endblock %}

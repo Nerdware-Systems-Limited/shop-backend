@@ -30,7 +30,7 @@ class WarehouseViewSet(viewsets.ModelViewSet):
     """Complete Warehouse Management"""
     queryset = Warehouse.objects.all()
     serializer_class = WarehouseSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['is_active', 'is_primary', 'town', 'county', 'country']
     search_fields = ['name', 'code', 'street_address', 'town']
@@ -39,7 +39,7 @@ class WarehouseViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
+            return [IsAdminUser()]
         return [IsAdminUser()]
     
     @action(detail=True, methods=['get'])
@@ -109,7 +109,7 @@ class WarehouseStockViewSet(viewsets.ModelViewSet):
         'warehouse', 'product', 'product__category', 'product__brand'
     ).all()
     serializer_class = WarehouseStockSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['warehouse', 'product']
     search_fields = ['product__name', 'product__sku', 'location', 'zone']
@@ -117,7 +117,7 @@ class WarehouseStockViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
+            return [IsAdminUser()]
         return [IsAdminUser()]
     
     @action(detail=False, methods=['get'])
@@ -242,7 +242,7 @@ class StockMovementViewSet(viewsets.ModelViewSet):
     search_fields = ['movement_number', 'product__name', 'product__sku', 'notes']
     ordering_fields = ['created_at', 'movement_date', 'quantity']
     ordering = ['-created_at']
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     
     def get_serializer_class(self):
         if self.action == 'create':
@@ -251,7 +251,7 @@ class StockMovementViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
+            return [IsAdminUser()]
         return [IsAdminUser()]
     
     @action(detail=False, methods=['get'])
@@ -324,7 +324,7 @@ class InventoryTransferViewSet(viewsets.ModelViewSet):
         'from_warehouse', 'to_warehouse', 'requested_by'
     ).prefetch_related('items', 'items__product').all()
     serializer_class = InventoryTransferSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'from_warehouse', 'to_warehouse']
     search_fields = ['transfer_number', 'tracking_number']
@@ -338,7 +338,7 @@ class InventoryTransferViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
+            return [IsAdminUser()]
         return [IsAdminUser()]
     
     @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
@@ -428,7 +428,7 @@ class StockAlertViewSet(viewsets.ModelViewSet):
         'warehouse', 'product', 'resolved_by'
     ).all()
     serializer_class = StockAlertSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['alert_type', 'priority', 'warehouse', 'is_resolved']
     ordering_fields = ['created_at', 'priority']
@@ -436,7 +436,7 @@ class StockAlertViewSet(viewsets.ModelViewSet):
     
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
+            return [IsAdminUser()]
         return [IsAdminUser()]
     
     @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
@@ -607,7 +607,7 @@ class StockCountViewSet(viewsets.ModelViewSet):
 # Analytics and Reporting Views
 class InventoryAnalyticsView(APIView):
     """Comprehensive Inventory Analytics"""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAdminUser]
     
     def get(self, request):
         period = request.GET.get('period', 'month')  # day, week, month, year

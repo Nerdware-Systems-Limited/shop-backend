@@ -26,37 +26,22 @@ logger = logging.getLogger(__name__)
 # CALLBACK PROCESSING TASKS
 # ============================================================================
 
-@shared_task(bind=True, max_retries=3, default_retry_delay=30)
+@shared_task(bind=True, max_retries=5, acks_late=True)
 def process_mpesa_callback_task(self, callback_data, ip_address=None):
     """
-    Process M-Pesa callback asynchronously with retry logic.
-    
-    Args:
-        callback_data: Callback payload from M-Pesa
-        ip_address: IP address of callback request
-    
-    Returns:
-        dict: Processing result
+    Process an M-Pesa STK callback. Safe to run more than once: the processor locks the transaction by
+    CheckoutRequestID and ignores callbacks for already-settled payments.
+
+    Retries cover a database hiccup, or a callback arriving before the CheckoutRequestID is saved.
+    A permanent rejection (e.g. amount mismatch) also retries, then stays logged for manual review.
     """
-    logger.info(f"🔵 Processing M-Pesa callback asynchronously")
-    
-    try:
-        success = MpesaCallbackProcessor.process_stk_callback(
-            callback_data,
-            ip_address
-        )
-        
-        if not success:
-            logger.error(f"Callback processing failed: {callback_data}")
-            # Retry with exponential backoff
-            raise self.retry(countdown=30 * (2 ** self.request.retries))
-        
-        logger.info(f"✅ Callback processed successfully")
-        return {'status': 'success', 'message': 'Callback processed'}
-    
-    except Exception as exc:
-        logger.error(f"❌ Callback task error: {str(exc)}", exc_info=True)
-        raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
+    if MpesaCallbackProcessor.process_stk_callback(callback_data, ip_address):
+        return {'status': 'success'}
+
+    if self.request.retries >= self.max_retries:
+        logger.error(f"M-Pesa callback not applied, needs manual review: {callback_data}")
+        return {'status': 'failed'}
+    raise self.retry(countdown=10 * (2 ** self.request.retries))
 
 
 # ============================================================================
@@ -346,10 +331,9 @@ def check_pending_transactions():
                 if updated_transaction and updated_transaction.status != 'processing':
                     updated_count += 1
                     
-                    # Send appropriate notification
-                    if updated_transaction.status == 'completed':
-                        send_payment_confirmation_email.delay(updated_transaction.id)
-                    elif updated_transaction.status in ['failed', 'cancelled', 'timeout']:
+                    # Failures still notify the customer; a successful payment doesn't get its
+                    # own email (the order confirmation already went out when the order was placed)
+                    if updated_transaction.status in ['failed', 'cancelled', 'timeout']:
                         send_payment_failed_notification.delay(updated_transaction.id)
                 
             except Exception as trans_exc:

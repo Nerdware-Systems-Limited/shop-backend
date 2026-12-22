@@ -10,12 +10,13 @@ from django.utils import timezone
 from django.http import JsonResponse, HttpResponse
 from django.core.cache import cache
 from datetime import datetime, timedelta
+from django.conf import settings
 import csv
 import json
 from products.models import Product
 from .models import (
     Order, OrderItem, OrderStatusHistory, ShippingMethod, 
-    OrderReturn, ReturnItem, OrderNote
+    OrderReturn, ReturnItem, OrderNote, ShippingBranch
 )
 from customers.serializers import AddressSerializer
 from customers.models import Address
@@ -29,7 +30,6 @@ from .serializers import (
 from .filters import OrderFilter, OrderReturnFilter
 from .permissions import IsOrderOwnerOrAdmin, CanModifyOrder, CanCreateReturn
 from .tasks import (
-    send_order_confirmation_email,
     send_shipping_notification_email,
     send_delivery_notification_email,
     send_cancellation_notification_email,
@@ -40,7 +40,14 @@ from .tasks import (
 )
 from .notifications import send_order_confirmation
 from payments.services import MpesaPaymentService
-from .tokens import validate_order_tracking_token
+from .tokens import validate_order_tracking_token, generate_order_tracking_token
+from decimal import Decimal
+from .branch_utils import find_matching_branches
+from .pricing import tax_for
+from rest_framework.exceptions import ValidationError
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class OrderTrackingView(APIView):
@@ -79,7 +86,6 @@ class OrderTrackingView(APIView):
             ).get(order_number=order_number)
 
         except Order.DoesNotExist:
-            print(order_number)
             return Response(
                 {'error': 'Order not found.'},
                 status=status.HTTP_404_NOT_FOUND
@@ -100,7 +106,6 @@ class OrderTrackingView(APIView):
 
         address_id = order.shipping_address.id
         address = Address.objects.get(id=address_id)
-        print(AddressSerializer(address).data)
 
         data["shipping_address"] = AddressSerializer(address).data
 
@@ -127,7 +132,7 @@ class OrderViewSet(viewsets.ModelViewSet):
     filterset_class = OrderFilter
     search_fields = ['order_number', 'customer__user__email', 
                     'customer__user__first_name', 'customer__user__last_name',
-                    'tracking_number']
+                    'tracking_number', 'guest_email', 'guest_phone']
     ordering_fields = ['created_at', 'updated_at', 'total', 'status']
     ordering = ['-created_at']
     
@@ -189,6 +194,13 @@ class OrderViewSet(viewsets.ModelViewSet):
             payment_number = request.data.get('payment_number')
             
             if payment_method == 'MPesa' and payment_number:
+                # Use customer's saved phone if available, else fall back to provided payment_number
+                customer = getattr(request.user, 'customer', None)
+
+                if payment_number and customer and not getattr(customer, 'phone', None):
+                    # Save phone only if customer doesn't have one yet
+                    customer.phone = payment_number
+                    customer.save(update_fields=['phone'])
                 try:
                     # Initiate M-Pesa payment
                     service = MpesaPaymentService()
@@ -197,6 +209,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                     # Store transaction reference in order if needed
                     order.mpesa_transaction_id = transaction.id
                     order.mpesa_checkout_request_id = transaction.checkout_request_id
+                    order._changed_by = request.user
                     order.save()
                     
                 except Exception as mpesa_error:
@@ -207,23 +220,23 @@ class OrderViewSet(viewsets.ModelViewSet):
                     traceback.print_exc()
             
             # Send confirmation email (async) using Celery
-            send_order_confirmation_email.delay(order.id)
+            # send_order_confirmation_email.delay(order.id)
             
+            payload = dict(OrderDetailSerializer(order, context=self.get_serializer_context()).data)
+            # Lets guests (no JWT) pay / track this order afterwards
+            payload['tracking_token'] = generate_order_tracking_token(order.order_number)
+            return Response(payload, status=status.HTTP_201_CREATED)
+        except ValidationError:
+            raise  # field errors are meant for the customer
+        except Exception:
+            logger.exception("Order creation failed")
             return Response(
-                OrderDetailSerializer(order, context=self.get_serializer_context()).data,
-                status=status.HTTP_201_CREATED
-            )
-        except Exception as e:
-            print("Error creating order:", str(e))
-            import traceback
-            traceback.print_exc()
-            return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
+                {'error': 'We could not place your order. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
         
     @action(detail=True, methods=['post'])
-    def cancel(self, request, pk=None):
+    def cancel(self, request, order_number=None):
         """Cancel an order"""
         order = self.get_object()
         serializer = OrderCancelSerializer(data=request.data, context={'order': order})
@@ -242,14 +255,11 @@ class OrderViewSet(viewsets.ModelViewSet):
                 order.payment_status = 'refunded'
                 order.refunded_at = timezone.now()
                 # Here you would integrate with payment gateway
-            
+            order._changed_by = request.user
+            order._skip_history = True
+            # Only staff may keep the stock out (e.g. the goods are damaged)
+            order._skip_restock = request.user.is_staff and not data.get('restock_items', True)
             order.save()
-            
-            # Restock items if requested
-            if data.get('restock_items', True):
-                for item in order.items.all():
-                    item.product.stock_quantity += item.quantity
-                    item.product.save()
             
             # Create status history
             OrderStatusHistory.objects.create(
@@ -271,14 +281,15 @@ class OrderViewSet(viewsets.ModelViewSet):
                 'message': 'Order cancelled successfully',
                 'order': OrderDetailSerializer(order).data
             })
-        except Exception as e:
+        except Exception:
+            logger.exception("Order cancellation failed for order %s", order.pk)
             return Response(
-                {'error': str(e)},
-                status=status.HTTP_400_BAD_REQUEST
+                {'error': 'We could not cancel this order. Please try again.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
     
     @action(detail=True, methods=['post'])
-    def update_status(self, request, pk=None):
+    def update_status(self, request, order_number=None):
         """Update order status (admin only)"""
         if not request.user.is_staff:
             return Response(
@@ -302,6 +313,12 @@ class OrderViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
+        if not Order.transition_allowed(order.status, new_status):
+            return Response(
+                {'error': f'A {order.status} order cannot be changed.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
         old_status = order.status
         order.status = new_status
         
@@ -310,7 +327,8 @@ class OrderViewSet(viewsets.ModelViewSet):
             order.shipped_date = timezone.now()
         elif new_status == 'delivered' and not order.delivered_date:
             order.delivered_date = timezone.now()
-        
+        order._changed_by = request.user
+        order._skip_history = True
         order.save()
         
         # Create status history
@@ -325,10 +343,6 @@ class OrderViewSet(viewsets.ModelViewSet):
         
         # Trigger async tasks based on status
         update_order_status_task.delay(order.id, old_status, new_status)
-
-        # Award loyalty points if order is delivered
-        if new_status == 'delivered':
-            award_order_loyalty_points.delay(order.id)
         
         return Response({
             'message': f'Order status updated from {old_status} to {new_status}',
@@ -336,7 +350,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         })
     
     @action(detail=True, methods=['post'])
-    def add_tracking(self, request, pk=None):
+    def add_tracking(self, request, order_number=None):
         """Add tracking information to order"""
         if not request.user.is_staff:
             return Response(
@@ -347,11 +361,17 @@ class OrderViewSet(viewsets.ModelViewSet):
         order = self.get_object()
         tracking_number = request.data.get('tracking_number')
         carrier = request.data.get('carrier')
-        tracking_url = request.data.get('tracking_url')
+        tracking_url = request.data.get('tracking_url') or ''
         
         if not tracking_number or not carrier:
             return Response(
                 {'error': 'Tracking number and carrier are required'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        if not Order.transition_allowed(order.status, 'shipped'):
+            return Response(
+                {'error': f'A {order.status} order cannot be changed.'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         
@@ -360,6 +380,8 @@ class OrderViewSet(viewsets.ModelViewSet):
         order.tracking_url = tracking_url
         order.status = 'shipped'
         order.shipped_date = timezone.now()
+        order._changed_by = request.user
+        order._skip_history = True
         order.save()
         
         # Create status history
@@ -381,7 +403,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         })
     
     @action(detail=True, methods=['get'])
-    def tracking_info(self, request, pk=None):
+    def tracking_info(self, request, order_number=None):
         """Get tracking information for an order"""
         order = self.get_object()
         
@@ -428,7 +450,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         return Response(tracking_info)
     
     @action(detail=True, methods=['post'])
-    def mark_as_delivered(self, request, pk=None):
+    def mark_as_delivered(self, request, order_number=None):
         """Mark order as delivered (admin only)"""
         if not request.user.is_staff:
             return Response(
@@ -444,9 +466,17 @@ class OrderViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
+        if not Order.transition_allowed(order.status, 'delivered'):
+            return Response(
+                {'error': f'A {order.status} order cannot be changed.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
         old_status = order.status
         order.status = 'delivered'
         order.delivered_date = timezone.now()
+        order._changed_by = request.user
+        order._skip_history = True
         order.save()
         
         # Create status history
@@ -468,7 +498,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             'order': OrderDetailSerializer(order).data
         })
     @action(detail=True, methods=['post'])
-    def mark_as_processing(self, request, pk=None):
+    def mark_as_processing(self, request, order_number=None):
         """Mark order as processing (admin only)"""
         if not request.user.is_staff:
             return Response(
@@ -478,8 +508,16 @@ class OrderViewSet(viewsets.ModelViewSet):
         
         order = self.get_object()
         
+        if not Order.transition_allowed(order.status, 'processing'):
+            return Response(
+                {'error': f'A {order.status} order cannot be changed.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
         old_status = order.status
         order.status = 'processing'
+        order._changed_by = request.user
+        order._skip_history = True
         order.save()
         
         # Create status history
@@ -702,67 +740,122 @@ class ShippingMethodViewSet(viewsets.ReadOnlyModelViewSet):
     
     @action(detail=False, methods=['post'])
     def calculate(self, request):
-        """Calculate shipping cost"""
+        """Calculate shipping cost with branch matching."""
         serializer = ShippingQuoteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
+
         data = serializer.validated_data
         shipping_method = data['shipping_method_id']
-        items = data['items']
-        country = data['country']
-        postal_code = data['postal_code']
-        
-        # Calculate weight and dimensions
-        total_weight = 0
-        total_value = 0
-        
+        items            = data['items']
+        country          = data['country']
+        postal_code      = data['postal_code']
+        address          = data.get('address') or {}
+
+        # ── 1. Calculate weight & value ──
+        total_weight = 0.0
+        total_value  = Decimal('0.00')
+
         for item_data in items:
             try:
                 product = Product.objects.get(id=item_data['product_id'])
             except Product.DoesNotExist:
                 return Response(
-                    print(f"Product with id {item_data['product_id']} not found"),
-                    {'error': f'Product with id {item_data["product_id"]} not found'},
+                    {'error': f'Product {item_data["product_id"]} not found'},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-            quantity = item_data['quantity']
-            
+            qty = item_data['quantity']
             if product.weight:
-                total_weight += product.weight * quantity
-            total_value += product.final_price * quantity
-        
-        # Check if free shipping applies
-        shipping_cost = shipping_method.cost
-        if (shipping_method.free_shipping_threshold and 
-            total_value >= shipping_method.free_shipping_threshold):
-            shipping_cost = 0
-        
-        # Check weight limit
-        if shipping_method.max_weight and total_weight > shipping_method.max_weight:
+                total_weight += float(product.weight) * qty
+            total_value += product.final_price * qty
+
+        # ── 2. Weight limit check ──
+        if shipping_method.max_weight and total_weight > float(shipping_method.max_weight):
             return Response(
-                # print(f"Total weight {total_weight} exceeds max {shipping_method.max_weight}"),
-                {'error': f'Total weight ({total_weight}kg) exceeds maximum ({shipping_method.max_weight}kg) for this shipping method'},
+                {'error': f'Total weight ({total_weight}kg) exceeds max ({shipping_method.max_weight}kg)'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        # ── 3. Base cost (flat rate on method) with free-shipping check ──
+        shipping_cost = shipping_method.cost
+        free_shipping = (
+            shipping_method.free_shipping_threshold and
+            total_value >= shipping_method.free_shipping_threshold
+        )
+        if free_shipping:
+            shipping_cost = Decimal('0.00')
+
+        # ── 4. Branch matching ──
+        # print(total_weight, total_value, free_shipping)
+        exact_branch, suggested_branches = find_matching_branches(
+            shipping_method, address, total_weight
+        )
+
+        def serialize_branch_option(item: dict) -> dict:
+            b = item['branch']
+            branch_shipping_method = b.shipping_method if b.shipping_method_id else shipping_method
+            return {
+                'id':              b.id,
+                'branch':          b.branch,
+                'label':           item['label'],
+                'match_type':      item['match_type'],
+                'match_score':     item['match_score'],
+                'is_showroom':     item['is_showroom'],
+                'cost':            item['cost'],
+                'rate':            b.rate,
+                'fuel_surcharge':  b.fuel_surcharge,
+                'vat':             b.vat,
+                'base_total':      b.total,
+                'excess_per_kg':   b.excess_per_kg,
+                'phone':           b.phone,
+                'email':           b.email,
+                'shipping_method': ShippingMethodSerializer(branch_shipping_method).data,
+            }
+            
+        exact_branch_dict = next(
+            (i for i in suggested_branches if exact_branch and i['branch'].id == exact_branch.id),
+            None
+        )
+        # print(f"Exact branch: {serialize_branch_option(exact_branch_dict) if exact_branch_dict else 'None'}")
+        # print(f"Suggested branches: {[serialize_branch_option(i) for i in suggested_branches]}")
+
+        branch_options = [serialize_branch_option(i) for i in suggested_branches]
+        # print(f"Branch options: {branch_options}")
+
+        # ── 5. Determine recommended branch cost ──
+        recommended = next(
+            (i for i in suggested_branches if i['match_type'] == 'exact'),
+            suggested_branches[0] if suggested_branches else None
+        )
         
-        # Check country restrictions
-        # if (shipping_method.allowed_countries and 
-        #     country not in shipping_method.allowed_countries):
-        #     return Response(
-        #         {'error': f'Shipping method not available for {country}'},
-        #         status=status.HTTP_400_BAD_REQUEST
-        #     )
-        
+        branch_cost = serialize_branch_option(recommended)['cost'] if recommended else shipping_cost
+
+    
+        # print(f"Shipping quote calculated: method={shipping_method.name}, weight={total_weight}kg, value={total_value}, free_shipping={free_shipping}, recommended_branch={serialize_branch_option(recommended)['shipping_method'] if recommended else 'None'}, branch_cost={branch_cost}")
+
+        tax_rate, tax_amount = tax_for(total_value)
+
         return Response({
-            'shipping_method': ShippingMethodSerializer(shipping_method).data,
-            'cost': shipping_cost,
+            # ── Core quote ──
+            'shipping_method':      serialize_branch_option(recommended)['shipping_method'] if recommended else ShippingMethodSerializer(shipping_method).data,
+            'cost':                 serialize_branch_option(recommended)['cost'] if recommended else shipping_cost,
+            'free_shipping_eligible': free_shipping,
+
+            # ── Order summary ──
+            'total_weight':  total_weight,
+            'total_value':   total_value,
+            'tax_rate':      tax_rate,
+            'tax_amount':    tax_amount,
+
+            # ── Delivery estimate ──
             'estimated_delivery_days': {
                 'min': shipping_method.estimated_days_min,
-                'max': shipping_method.estimated_days_max
+                'max': shipping_method.estimated_days_max,
             },
-            'free_shipping_eligible': shipping_cost == 0,
-            'total_weight': total_weight,
-            'total_value': total_value
+
+            # ── Branch selection ──
+            'recommended_branch': serialize_branch_option(recommended) if recommended else None,
+            'branch_options':     branch_options,
+            'address_used':       address,
         })
 
 
@@ -795,7 +888,7 @@ class OrderReturnViewSet(viewsets.ModelViewSet):
     
     def create(self, request, *args, **kwargs):
         """Create a return request"""
-        serializer = ReturnCreateSerializer(data=request.data)
+        serializer = ReturnCreateSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         
         data = serializer.validated_data
@@ -1032,39 +1125,46 @@ class PublicOrderStatusView(APIView):
 @permission_classes([AllowAny])
 def shipping_webhook(request, carrier):
     """
-    Webhook endpoint for shipping carriers to update tracking
+    Webhook endpoint for shipping carriers to update tracking.
+
+    Authenticated with an HMAC-SHA256 of the raw body, sent in ``X-Webhook-Signature``
+    and keyed by ``SHIPPING_WEBHOOK_SECRET`` (fails closed if the secret is unset).
     """
-    # Verify webhook signature (implementation depends on carrier)
-    # carrier can be 'dhl', 'fedex', 'ups', etc.
-    
+    import hmac, hashlib
+    secret = getattr(settings, 'SHIPPING_WEBHOOK_SECRET', '')
+    if not secret:
+        return Response({'error': 'Webhook not configured'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    expected = hmac.new(secret.encode(), request.body, hashlib.sha256).hexdigest()
+    supplied = request.META.get('HTTP_X_WEBHOOK_SIGNATURE', '')
+    if not hmac.compare_digest(expected, supplied):
+        return Response({'error': 'Invalid signature'}, status=status.HTTP_403_FORBIDDEN)
+
     data = request.data
-    
-    # Extract tracking info from webhook data
     tracking_number = data.get('tracking_number')
-    status = data.get('status')
-    events = data.get('events', [])
-    
+    carrier_status = data.get('status')  # NB: don't name this `status` - it would shadow rest_framework.status
+
+    if not tracking_number:
+        return Response({'error': 'tracking_number is required'}, status=status.HTTP_400_BAD_REQUEST)
+
     try:
         order = Order.objects.get(tracking_number=tracking_number)
-        
-        # Update order status based on carrier status
+
         status_mapping = {
             'delivered': 'delivered',
             'out_for_delivery': 'out_for_delivery',
             'exception': 'on_hold',
-            # Add more mappings as needed
         }
-        
-        if status in status_mapping:
+
+        if carrier_status in status_mapping and Order.transition_allowed(order.status, status_mapping[carrier_status]):
             old_status = order.status
-            order.status = status_mapping[status]
-            
-            if status == 'delivered':
+            order.status = status_mapping[carrier_status]
+
+            if carrier_status == 'delivered':
                 order.delivered_date = timezone.now()
-            
+            order._changed_by = None  # system change
+
             order.save()
-            
-            # Create status history
+
             OrderStatusHistory.objects.create(
                 order=order,
                 old_status=old_status,
@@ -1073,9 +1173,9 @@ def shipping_webhook(request, carrier):
                 notes=f'Status updated via {carrier} webhook',
                 ip_address=request.META.get('REMOTE_ADDR')
             )
-        
+
         return Response({'success': True})
-    
+
     except Order.DoesNotExist:
         return Response(
             {'error': 'Order not found'},

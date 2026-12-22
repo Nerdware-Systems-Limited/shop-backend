@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils.text import slugify
@@ -425,6 +426,19 @@ class Product(models.Model):
         except ImportError:
             return self.stock_quantity
 
+    def set_stock_from_warehouses(self, total):
+        """Store the warehouse total on the product WITHOUT re-distributing it back into the warehouses.
+
+        Warehouses are the source of truth; products.signals.track_stock_changes skips instances flagged here,
+        otherwise the two stock signals trigger each other endlessly.
+        """
+        self.stock_quantity = total
+        self._from_warehouse_sync = True
+        try:
+            self.save(update_fields=['stock_quantity'])
+        finally:
+            self._from_warehouse_sync = False
+
     def update_from_warehouse_stock(self):
         """Sync product stock from warehouse totals"""
         try:
@@ -433,8 +447,7 @@ class Product(models.Model):
             total = WarehouseStock.objects.filter(product=self).aggregate(
                 total=Sum('quantity')
             )['total'] or 0
-            self.stock_quantity = total
-            self.save(update_fields=['stock_quantity'])
+            self.set_stock_from_warehouses(total)
         except ImportError:
             pass
 
@@ -449,10 +462,14 @@ class Product(models.Model):
     
     def get_related_products(self, limit=4):
         """Get related products from same category"""
-        return Product.objects.filter(
-            category=self.category,
+        approved = models.Q(reviews__is_approved=True)
+        return Product.objects.select_related('category', 'brand').prefetch_related('images').filter(
+            category_id=self.category_id,
             is_active=True
-        ).exclude(pk=self.pk).order_by('-popularity_score')[:limit]
+        ).exclude(pk=self.pk).annotate(
+            annotated_avg_rating=models.Avg('reviews__rating', filter=approved),
+            annotated_review_count=models.Count('reviews', filter=approved),
+        ).order_by('-popularity_score', '-created_at', '-pk')[:limit]
 
     def __str__(self):
         return f"{self.name} ({self.sku})"
@@ -490,7 +507,9 @@ class Review(models.Model):
     title = models.CharField(max_length=255)
     comment = models.TextField()
     is_verified_purchase = models.BooleanField(default=False)
-    is_approved = models.BooleanField(default=False)
+    is_approved = models.BooleanField(
+        'visible on site', default=True, help_text='Untick to hide this review from the website.'
+    )
     
     # Additional review fields
     helpful_count = models.IntegerField(default=0, help_text='Number of users who found this helpful')
@@ -510,3 +529,85 @@ class Review(models.Model):
 
     def __str__(self):
         return f"{self.product.name} - {self.rating}★ by {self.customer.user.email}"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# BACKGROUND IMPORT / EXPORT JOBS (run by Celery, tracked here)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _transfer_storage():
+    from products.transfers import transfer_storage
+    return transfer_storage()
+
+
+def _transfer_upload_to(instance, filename):
+    return f'{instance.pk}/{filename}'
+
+
+class ProductTransferJob(models.Model):
+    """One catalogue import or export, executed asynchronously by a Celery task."""
+
+    KIND_IMPORT = 'import'
+    KIND_EXPORT = 'export'
+    KIND_CHOICES = [(KIND_IMPORT, 'Import'), (KIND_EXPORT, 'Export')]
+
+    STATUS_PENDING = 'pending'
+    STATUS_RUNNING = 'running'
+    STATUS_SUCCESS = 'success'
+    STATUS_FAILED = 'failed'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_CHOICES = [
+        (STATUS_PENDING, 'Queued'), (STATUS_RUNNING, 'Running'), (STATUS_SUCCESS, 'Completed'),
+        (STATUS_FAILED, 'Failed'), (STATUS_CANCELLED, 'Cancelled'),
+    ]
+    ACTIVE_STATUSES = (STATUS_PENDING, STATUS_RUNNING)
+
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    file_format = models.CharField(max_length=10, default='xlsx')
+    dry_run = models.BooleanField(default=False, help_text='Validate only: everything is rolled back.')
+    options = models.JSONField(default=dict, blank=True)  # export: fields/filters; import: skip_images, etc.
+
+    source_file = models.FileField(upload_to=_transfer_upload_to, storage=_transfer_storage, blank=True, max_length=255)
+    result_file = models.FileField(upload_to=_transfer_upload_to, storage=_transfer_storage, blank=True, max_length=255)
+    original_name = models.CharField(max_length=255, blank=True)
+
+    total_rows = models.PositiveIntegerField(default=0)
+    processed_rows = models.PositiveIntegerField(default=0)
+    totals = models.JSONField(default=dict, blank=True)       # new / update / skip / invalid / error
+    errors = models.JSONField(default=list, blank=True)       # [{row, field, message}] (capped)
+    error_count = models.PositiveIntegerField(default=0)
+    message = models.CharField(max_length=500, blank=True)
+
+    celery_task_id = models.CharField(max_length=64, blank=True)
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='followups')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                   on_delete=models.SET_NULL, related_name='+')
+    created_by_name = models.CharField(max_length=150, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'product transfer job'
+
+    def __str__(self):
+        return f'{self.get_kind_display()} #{self.pk} ({self.status})'
+
+    @property
+    def is_active(self):
+        return self.status in self.ACTIVE_STATUSES
+
+    @property
+    def percent(self):
+        if self.status == self.STATUS_SUCCESS:
+            return 100
+        if not self.total_rows:
+            return 0
+        return min(99, int(self.processed_rows * 100 / self.total_rows))
+
+    @property
+    def duration(self):
+        if not self.started_at:
+            return None
+        return (self.finished_at or timezone.now()) - self.started_at

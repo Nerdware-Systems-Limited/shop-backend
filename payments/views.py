@@ -7,6 +7,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q, Sum, Count, Avg
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from .security import mpesa_webhook_guard
 from django.http import JsonResponse
 from datetime import timedelta
 import logging
@@ -21,8 +22,9 @@ from .serializers import (
     InitiatePaymentSerializer, CheckPaymentStatusSerializer,
     MpesaPaymentMethodSerializer, MpesaTransactionListSerializer
 )
-from .services import MpesaPaymentService, MpesaCallbackProcessor
+from .services import MpesaPaymentService, MpesaCallbackProcessor, PaymentInProgress
 from .filters import MpesaTransactionFilter
+from .tasks import process_mpesa_callback_task
 from .permissions import IsTransactionOwnerOrAdmin
 from orders.models import Order
 
@@ -127,6 +129,12 @@ class MpesaTransactionViewSet(viewsets.ReadOnlyModelViewSet):
                 'error': 'Transaction cannot be retried'
             }, status=status.HTTP_400_BAD_REQUEST)
         
+        order = transaction.order
+        if order and (order.payment_status in ['paid', 'refunded'] or order.status in order.CLOSED_STATUSES):
+            return Response({
+                'error': 'This order is already paid or closed'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
         # Initiate new payment with same details
         service = MpesaPaymentService()
         
@@ -143,14 +151,18 @@ class MpesaTransactionViewSet(viewsets.ReadOnlyModelViewSet):
             # Update original transaction
             transaction.increment_retry()
             
+            if new_transaction.status == 'failed':
+                return Response({'error': 'We could not start the M-Pesa payment. Please try again.'}, status=status.HTTP_502_BAD_GATEWAY)
+            
             return Response({
                 'message': 'Payment retry initiated',
                 'transaction': MpesaTransactionSerializer(new_transaction).data
             })
-        except Exception as e:
-            return Response({
-                'error': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+        except PaymentInProgress as e:
+            return Response({'error': str(e)}, status=status.HTTP_409_CONFLICT)
+        except Exception:
+            logger.exception("Payment retry failed for transaction %s", transaction.pk)
+            return Response({'error': 'We could not start the M-Pesa payment. Please try again.'}, status=status.HTTP_502_BAD_GATEWAY)
     
     @action(detail=False, methods=['get'], permission_classes=[IsAdminUser])
     def stats(self, request):
@@ -216,11 +228,26 @@ class MpesaTransactionViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(stats)
 
 
+
+def _can_access_order(request, order, tracking_token=None):
+    """Staff, the owning user, or (for guest checkout) the holder of the order's signed tracking token."""
+    from orders.tokens import validate_order_tracking_token
+    user = request.user
+    if user.is_authenticated:
+        if user.is_staff or (order is not None and order.customer.user_id == user.id):
+            return True
+    if order is not None and tracking_token:
+        return validate_order_tracking_token(tracking_token) == order.order_number
+    return False
+
+
 class InitiatePaymentView(APIView):
     """
-    Initiate M-Pesa STK Push payment
+    Initiate M-Pesa STK Push payment.
+
+    Guests (no JWT) authorise with the ``tracking_token`` returned when their order was created.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
     
     def post(self, request):
         serializer = InitiatePaymentSerializer(data=request.data)
@@ -235,7 +262,7 @@ class InitiatePaymentView(APIView):
             order = Order.objects.get(id=order_id)
             
             # Verify order ownership
-            if order.customer.user != request.user and not request.user.is_staff:
+            if not _can_access_order(request, order, request.data.get('tracking_token')):
                 return Response({
                     'error': 'You do not have permission to pay for this order'
                 }, status=status.HTTP_403_FORBIDDEN)
@@ -250,6 +277,9 @@ class InitiatePaymentView(APIView):
             service = MpesaPaymentService()
             transaction = service.initiate_order_payment(order, phone_number)
             
+            if transaction.status == 'failed':  # Safaricom refused it; the reason is logged
+                return Response({'error': 'We could not start the M-Pesa payment. Please try again.'}, status=status.HTTP_502_BAD_GATEWAY)
+            
             return Response({
                 'message': 'Payment initiated successfully. Please check your phone.',
                 'transaction': MpesaTransactionSerializer(transaction).data,
@@ -260,22 +290,21 @@ class InitiatePaymentView(APIView):
             return Response({
                 'error': 'Order not found'
             }, status=status.HTTP_404_NOT_FOUND)
-        except Exception as e:
-            logger.error(f"Payment initiation error: {str(e)}", exc_info=True)
-            return Response({
-                'error': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+        except PaymentInProgress as e:
+            return Response({'error': str(e)}, status=status.HTTP_409_CONFLICT)
+        except Exception:
+            logger.exception("Payment initiation failed for order %s", order_id)
+            return Response({'error': 'We could not start the M-Pesa payment. Please try again.'}, status=status.HTTP_502_BAD_GATEWAY)
 
 
 class CheckPaymentStatusView(APIView):
     """
-    Check payment status by checkout request ID
+    Check payment status by checkout request ID (guests pass ``tracking_token``)
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [AllowAny]
     
     def post(self, request):
         logger.info("=== Check Payment Status Request ===")
-        logger.info(f"Request Data: {request.data}")
         logger.info(f"User: {request.user}")
         
         serializer = CheckPaymentStatusSerializer(data=request.data)
@@ -300,19 +329,18 @@ class CheckPaymentStatusView(APIView):
             
             # Verify ownership first
             has_permission = False
-            
-            if request.user.is_staff:
-                has_permission = True
-            elif transaction.customer and hasattr(transaction.customer, 'user'):
-                if transaction.customer.user == request.user:
-                    has_permission = True
-            elif transaction.order and hasattr(transaction.order, 'customer'):
-                if hasattr(transaction.order.customer, 'user'):
-                    if transaction.order.customer.user == request.user:
-                        has_permission = True
-            
+            if transaction.order is not None:
+                has_permission = _can_access_order(
+                    request, transaction.order, request.data.get('tracking_token')
+                )
+            elif request.user.is_authenticated:
+                has_permission = request.user.is_staff or (
+                    transaction.customer is not None
+                    and transaction.customer.user_id == request.user.id
+                )
+
             if not has_permission:
-                logger.warning(f"Permission denied for user {request.user.id} on transaction {transaction.id}")
+                logger.warning(f"Permission denied for user {request.user.pk} on transaction {transaction.id}")
                 return Response({
                     'error': 'Permission denied'
                 }, status=status.HTTP_403_FORBIDDEN)
@@ -329,7 +357,6 @@ class CheckPaymentStatusView(APIView):
                 except Exception as e:
                     logger.error(f"Error querying M-Pesa API: {str(e)}")
                     # Continue with existing transaction data even if API query fails
-            print(transaction.status)
             # Prepare response
             response_data = {
                 'transaction': MpesaTransactionSerializer(transaction).data,
@@ -365,8 +392,7 @@ class CheckPaymentStatusView(APIView):
         except Exception as e:
             logger.error(f"Error checking payment status: {str(e)}", exc_info=True)
             return Response({
-                'error': 'Internal server error',
-                'details': str(e)
+                'error': 'Internal server error'
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 class MpesaRefundViewSet(viewsets.ReadOnlyModelViewSet):
@@ -430,6 +456,7 @@ class MpesaPaymentMethodViewSet(viewsets.ModelViewSet):
 @csrf_exempt
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@mpesa_webhook_guard
 def mpesa_callback(request):
     """
     M-Pesa STK Push callback endpoint
@@ -445,15 +472,16 @@ def mpesa_callback(request):
             ip_address=request.META.get('REMOTE_ADDR')
         )
         
-        # Process callback asynchronously (recommended)
-        # from .tasks import process_mpesa_callback_task
-        # process_mpesa_callback_task.delay(request.data, request.META.get('REMOTE_ADDR'))
-        
-        # Or process synchronously
-        success = MpesaCallbackProcessor.process_stk_callback(
-            request.data,
-            request.META.get('REMOTE_ADDR')
-        )
+        # Answer Safaricom quickly and process in a worker. If the broker is unreachable, process here
+        # instead: acknowledging a callback we then drop would lose the payment record.
+        payload = request.data
+        ip_address = request.META.get('REMOTE_ADDR')
+        try:
+            process_mpesa_callback_task.apply_async((payload, ip_address), retry=False)
+            success = True
+        except Exception:
+            logger.exception("Could not queue M-Pesa callback; processing inline")
+            success = MpesaCallbackProcessor.process_stk_callback(payload, ip_address)
         
         webhook_log.is_valid = success
         webhook_log.status_code = 200 if success else 400
@@ -476,6 +504,7 @@ def mpesa_callback(request):
 @csrf_exempt
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@mpesa_webhook_guard
 def mpesa_timeout(request):
     """
     M-Pesa timeout callback endpoint
@@ -497,10 +526,11 @@ def mpesa_timeout(request):
                 transaction = MpesaTransaction.objects.get(
                     checkout_request_id=checkout_request_id
                 )
-                transaction.status = 'timeout'
-                transaction.result_desc = 'Transaction timed out'
-                transaction.failed_at = timezone.now()
-                transaction.save()
+                if transaction.is_pending:  # never downgrade a settled transaction
+                    transaction.status = 'timeout'
+                    transaction.result_desc = 'Transaction timed out'
+                    transaction.failed_at = timezone.now()
+                    transaction.save()
             except MpesaTransaction.DoesNotExist:
                 pass
         
@@ -520,6 +550,7 @@ def mpesa_timeout(request):
 @csrf_exempt
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@mpesa_webhook_guard
 def mpesa_validation(request):
     """
     C2B Validation endpoint (optional)
@@ -553,6 +584,7 @@ def mpesa_validation(request):
 @csrf_exempt
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@mpesa_webhook_guard
 def mpesa_confirmation(request):
     """
     C2B Confirmation endpoint (optional)

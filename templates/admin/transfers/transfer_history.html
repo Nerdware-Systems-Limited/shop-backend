@@ -1,0 +1,26 @@
+{% extends "admin/base_site.html" %}
+{% block extrahead %}{{ block.super }}{% include "admin/transfers/_transfer_styles.html" %}{% endblock %}
+{% block content %}
+<div class="tx">
+  <div class="tx-hero">
+    <div><h2><i class="fas fa-clock-rotate-left"></i> {{ noun|capfirst }} {% if config.can_import %}import &amp; {% endif %}export jobs</h2><p>Latest 100 background jobs. Files are purged after a few days.</p></div>
+    <div class="tx-acts"><a class="tx-btn" href="{{ export_url }}"><i class="fas fa-file-export"></i> Export</a>
+      {% if can_import %}<a class="tx-btn" href="{{ import_url }}"><i class="fas fa-file-import"></i> Import</a>{% endif %}
+      <a class="tx-btn" href="{{ list_url }}">Back to {{ noun }}</a></div>
+  </div>
+  <div class="tx-card">
+    {% if jobs %}
+    <div class="tx-scroll"><table class="tx-table"><thead><tr><th>#</th><th>Type</th><th>Status</th><th>Progress</th><th>Result</th><th>By</th><th>When</th></tr></thead><tbody>
+      {% for j, url in jobs %}<tr>
+        <td><a href="{{ url }}">#{{ j.pk }}</a></td>
+        <td>{{ j.get_kind_display }}{% if j.dry_run %} <span class="tx-code">dry run</span>{% endif %} <span class="tx-code">{{ j.file_format }}</span></td>
+        <td><span class="tx-pill {{ j.status }}">{{ j.get_status_display }}</span></td>
+        <td>{{ j.processed_rows }} / {{ j.total_rows }}</td>
+        <td style="max-width:360px">{{ j.message|default:"—" }}{% if j.error_count %} <b style="color:var(--tx-bad)">({{ j.error_count }} errors)</b>{% endif %}</td>
+        <td>{{ j.created_by_name|default:"—" }}</td><td title="{{ j.created_at }}">{{ j.created_at|timesince }} ago</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% else %}<div class="tx-empty"><i class="fas fa-inbox fa-2x"></i><p>No jobs yet.</p></div>{% endif %}
+  </div>
+</div>
+{% if has_active %}<script>setTimeout(function(){location.reload()},5000)</script>{% endif %}
+{% endblock %}

@@ -1,7 +1,7 @@
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticatedOrReadOnly, IsAuthenticated, AllowAny
+from rest_framework.permissions import IsAuthenticatedOrReadOnly, IsAuthenticated, IsAdminUser, AllowAny
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q, Avg, Count, F, Prefetch, Sum, Case, When, DecimalField
 from django.db import models
@@ -14,7 +14,7 @@ from .serializers import (CategorySerializer, BrandSerializer, ProductListSerial
                           ProductCreateUpdateSerializer, CategoryCreateUpdateSerializer,
                           BrandCreateUpdateSerializer)
 from .filters import ProductFilter
-from .permissions import IsAdminOrReadOnly
+from .permissions import IsAdminOrReadOnly, IsReviewOwnerOrAdmin
 from backend.pagination import (
     StandardResultsSetPagination, 
     ProductCursorPagination,
@@ -93,6 +93,11 @@ class BrandViewSet(viewsets.ModelViewSet):
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
 
+    def get_queryset(self):
+        return super().get_queryset().annotate(
+            active_product_count=Count('products', filter=Q(products__is_active=True))
+        )
+
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:
             return BrandCreateUpdateSerializer
@@ -142,53 +147,33 @@ class ProductViewSet(viewsets.ModelViewSet):
 
     def get_object(self):
         """
-        Override to support both exact slug match and prefix-based fallback.
-        Handles cases where external links use a shorter version of the slug.
+        Exact slug match, with a narrow fallback for read requests: external links may carry a
+        truncated or over-long slug. The fallback must identify exactly one product, otherwise 404.
         """
         queryset = self.get_queryset()
-        slug = self.kwargs.get(self.lookup_field, '')
-
         # Strip any accidental query string bleed (e.g. slug?utm_source=...)
-        slug = slug.split('?')[0]
+        slug = self.kwargs.get(self.lookup_field, '').split('?')[0]
 
-        # 1. Try exact match first (fast path)
-        try:
-            obj = queryset.get(slug=slug)
-            self.check_object_permissions(self.request, obj)
-            return obj
-        except Product.DoesNotExist:
-            pass
+        obj = queryset.filter(slug=slug).first()
+        # Never guess which product to change or delete
+        if obj is None and self.action in ('retrieve', 'related', 'check_availability', 'increment_view'):
+            obj = self._find_by_partial_slug(queryset, slug)
+        if obj is None:
+            raise NotFound(detail="PRODUCT NOT FOUND")
 
-        # 2. Fallback: slug starts with the given value (handles truncated slugs)
-        matches = queryset.filter(slug__startswith=slug)
-        if matches.count() >= 1:
-            obj = matches.first()
-            self.check_object_permissions(self.request, obj)
-            return obj
+        self.check_object_permissions(self.request, obj)
+        return obj
 
-        # 3. Fallback: recursive slug truncation
+    @staticmethod
+    def _find_by_partial_slug(queryset, slug):
         parts = slug.split('-')
-        print(parts)
-        while len(parts) > 1:
-            parts = parts[:-1]
-            truncated = '-'.join(parts)
-            
-            # startswith truncated slug
-            matches = queryset.filter(slug__startswith=truncated)
-            if matches.count() >= 1:
-                obj = matches.first()
-                self.check_object_permissions(self.request, obj)
-                return obj
-
-        # 4. Last resort: slug contains any part of the original slug
-        matches = queryset.filter(slug__icontains=slug)
-        if matches.exists():
-            obj = matches.first()
-            self.check_object_permissions(self.request, obj)
-            return obj
-
-        # 5. Nothing found
-        raise NotFound(detail="PRODUCT NOT FOUND")
+        # Fewer than three words is too vague to identify a product
+        while len(parts) >= 3:
+            matches = list(queryset.filter(slug__startswith='-'.join(parts))[:2])
+            if matches:
+                return matches[0] if len(matches) == 1 else None
+            parts.pop()
+        return None
 
     def get_queryset(self):
         """
@@ -307,7 +292,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer = ProductListSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
     def add_image(self, request, slug=None):
         """Add an image to a product"""
         product = self.get_object()
@@ -317,7 +302,37 @@ class ProductViewSet(viewsets.ModelViewSet):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['put', 'patch'], permission_classes=[IsAdminUser])
+    def update_image(self, request, slug=None):
+        """Update an image's alt text / ordering / primary flag. Body: {image_id, ...fields}"""
+        product = self.get_object()
+        image_id = request.data.get('image_id')
+        if not image_id:
+            return Response({'error': 'image_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            image = product.images.get(pk=image_id)
+        except (ProductImage.DoesNotExist, ValueError):
+            return Response({'error': 'Image not found'}, status=status.HTTP_404_NOT_FOUND)
+        serializer = ProductImageSerializer(image, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['delete'], permission_classes=[IsAdminUser])
+    def remove_image(self, request, slug=None):
+        """Delete one of the product's images. Body or query: image_id"""
+        product = self.get_object()
+        image_id = request.data.get('image_id') or request.query_params.get('image_id')
+        if not image_id:
+            return Response({'error': 'image_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            image = product.images.get(pk=image_id)
+        except (ProductImage.DoesNotExist, ValueError):
+            return Response({'error': 'Image not found'}, status=status.HTTP_404_NOT_FOUND)
+        image.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['patch'], permission_classes=[IsAdminUser])
     def update_stock(self, request, slug=None):
         """Update product stock quantity"""
         product = self.get_object()
@@ -520,7 +535,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     # ADMIN-FOCUSED ENDPOINTS
     # ============================================================================
 
-    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['patch'], permission_classes=[IsAdminUser])
     def toggle_featured(self, request, slug=None):
         """Toggle featured status of a product"""
         product = self.get_object()
@@ -536,7 +551,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         })
 
 
-    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['patch'], permission_classes=[IsAdminUser])
     def toggle_bestseller(self, request, slug=None):
         """Manually toggle bestseller status"""
         product = self.get_object()
@@ -552,7 +567,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         })
 
 
-    @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['patch'], permission_classes=[IsAdminUser])
     def update_visibility(self, request, slug=None):
         """Update product visibility"""
         product = self.get_object()
@@ -573,7 +588,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         })
 
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
     def schedule_publish(self, request, slug=None):
         """Schedule a product to be published at a specific date"""
         product = self.get_object()
@@ -612,7 +627,7 @@ class ReviewViewSet(viewsets.ModelViewSet):
     """ViewSet for Review CRUD operations with optimized queries."""
     queryset = Review.objects.filter(is_approved=True)
     serializer_class = ReviewSerializer
-    permission_classes = [IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAuthenticatedOrReadOnly, IsReviewOwnerOrAdmin]
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['product', 'rating']
     ordering_fields = ['created_at', 'rating']
@@ -682,7 +697,7 @@ class ReviewViewSet(viewsets.ModelViewSet):
         return paginator.get_paginated_response(serializer.data)
 
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
     def approve(self, request, pk=None):
         """Approve a review (admin only)"""
         if not request.user.is_staff:

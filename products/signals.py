@@ -7,6 +7,11 @@ from .models import Product
 @receiver(pre_save, sender=Product)
 def track_stock_changes(sender, instance, **kwargs):
     """Track if stock_quantity has changed"""
+    # Warehouse totals are the source of truth: when inventory pushes a total into the product,
+    # don't distribute that change back into the warehouses (it would ping-pong forever).
+    if getattr(instance, '_from_warehouse_sync', False):
+        instance._stock_changed = False
+        return
     if instance.pk:
         try:
             old_instance = Product.objects.get(pk=instance.pk)
@@ -45,7 +50,11 @@ def sync_warehouse_stock(sender, instance, created, **kwargs):
         # Get all warehouse stocks for this product
         warehouse_stocks = WarehouseStock.objects.filter(product=instance)
         
-        if stock_diff > 0:
+        if not warehouse_stocks.exists():
+            # First warehouse row for this product: it must hold the whole total, not just the change,
+            # otherwise the warehouse sum overwrites the product with the wrong number.
+            create_initial_warehouse_stock(instance)
+        elif stock_diff > 0:
             # Stock increased - add to primary warehouse or create new entry
             handle_stock_increase(instance, warehouse_stocks, stock_diff)
         else:
@@ -55,6 +64,16 @@ def sync_warehouse_stock(sender, instance, created, **kwargs):
     except ImportError:
         # Inventory app not available
         pass
+
+
+def create_initial_warehouse_stock(product):
+    """Give a product with no warehouse rows one holding its current stock. No-op without a warehouse."""
+    from inventory.models import WarehouseStock, Warehouse
+
+    warehouse = (Warehouse.objects.filter(is_primary=True).first()
+                 or Warehouse.objects.filter(is_active=True).first())
+    if warehouse:
+        WarehouseStock.objects.create(product=product, warehouse=warehouse, quantity=max(0, product.stock_quantity))
 
 
 def handle_stock_increase(product, warehouse_stocks, amount):
@@ -71,28 +90,8 @@ def handle_stock_increase(product, warehouse_stocks, amount):
     else:
         # Try to find any existing warehouse stock
         existing_stock = warehouse_stocks.first()
-        
-        if existing_stock:
-            # Add to first available warehouse
-            existing_stock.quantity += amount
-            existing_stock.save(update_fields=['quantity'])
-        else:
-            # No warehouse stock exists - find or create primary warehouse
-            primary_warehouse = Warehouse.objects.filter(is_primary=True).first()
-            
-            if not primary_warehouse:
-                # Get any active warehouse
-                primary_warehouse = Warehouse.objects.filter(is_active=True).first()
-            
-            if primary_warehouse:
-                # Create new warehouse stock entry
-                WarehouseStock.objects.create(
-                    product=product,
-                    warehouse=primary_warehouse,
-                    quantity=amount,
-                    reserved_quantity=0,
-                    damaged_quantity=0
-                )
+        existing_stock.quantity += amount
+        existing_stock.save(update_fields=['quantity'])
 
 
 def handle_stock_decrease(product, warehouse_stocks, amount):
@@ -147,3 +146,12 @@ def update_product_from_warehouses(sender, instance, created, **kwargs):
     #             instance.save(update_fields=['stock_quantity'])
     #     except ImportError:
     #         pass
+
+# Downscale + WebP-encode uploaded images (see backend/images.py)
+from backend.images import register_image_optimizer  # noqa: E402
+from .models import Brand, Category, ProductImage  # noqa: E402
+
+register_image_optimizer(Brand, 'logo')
+register_image_optimizer(Category, 'image')
+register_image_optimizer(ProductImage, 'image')
+register_image_optimizer(Product, 'og_image')

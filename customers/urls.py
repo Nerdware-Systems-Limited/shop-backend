@@ -13,6 +13,7 @@ from .views import (
     PasswordResetConfirmView,
     ContactMessageView,
     ContactMessageAdminViewSet,
+    GoogleAuthView,
 )
 
 router = DefaultRouter()
@@ -24,6 +25,7 @@ urlpatterns = [
     # Authentication endpoints
     path('register/', RegisterView.as_view(), name='customer-register'),
     path('logout/', LogoutView.as_view(), name='customer-logout'),
+    path('auth/google/', GoogleAuthView.as_view(), name='google-auth'),
     
     # Profile management
     path('profile/', CustomerProfileView.as_view(), name='customer-profile'),

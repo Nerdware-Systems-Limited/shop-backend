@@ -1,5 +1,5 @@
 """
-God-Level Celery Tasks for Orders App
+Celery Tasks for Orders App
 Handles all asynchronous operations for order processing
 """
 from celery import shared_task
@@ -7,7 +7,7 @@ from django.core.mail import send_mail, EmailMultiAlternatives
 from django.template.loader import render_to_string
 from django.conf import settings
 from django.utils import timezone
-from django.db.models import Sum, Count, Avg, F
+from django.db.models import Sum, Count, Avg, F, DecimalField
 from datetime import timedelta
 from decimal import Decimal
 import logging
@@ -53,6 +53,11 @@ def send_order_confirmation_email(self, order_id):
             f"?tracking_token={tracking_token}"
         )
 
+        # Save tracking URL to the order
+        # print(f"Saving tracking URL to order {order.order_number}: {tracking_url}")
+        order.tracking_url = tracking_url
+        order.save(update_fields=['tracking_url'])
+
         # Pass token context to the email template
         context = {
             'tracking_token': tracking_token,
@@ -60,17 +65,12 @@ def send_order_confirmation_email(self, order_id):
             'token_expiry_days': 14,
         }
 
-        success = OrderNotifications.send_email_notification(
-            order,
-            'order_confirmation',
-            context=context,       # <-- your notifications system merges this
-        )
-
-        if success:
-            logger.info(f"✅ Order confirmation sent for {order.order_number}")
-            return f"Confirmation email sent for order {order.order_number}"
-        else:
-            raise Exception("Failed to send email")
+        
+        # Queue the email last: nothing after this can fail and trigger a retry that queues it twice
+        # (.delay() returns an AsyncResult, so there is no send result to check here)
+        send_order_receipt_pdf_email.delay(order.id)
+        logger.info(f"✅ Order confirmation queued for {order.order_number}")
+        return f"Confirmation email queued for order {order.order_number}"
 
     except Order.DoesNotExist:
         logger.error(f"Order with id {order_id} not found")
@@ -306,11 +306,10 @@ def update_order_status_task(order_id, old_status, new_status):
     try:
         order = Order.objects.get(id=order_id)
         
-        # Send appropriate notification based on status
-        if new_status == 'confirmed':
-            send_order_confirmation_email.delay(order_id)
-        
-        elif new_status == 'processing':
+        # Send appropriate notification based on status.
+        # No email for 'confirmed': the customer already got the order confirmation when the
+        # order was placed (orders/signals.py), and a second one is a duplicate.
+        if new_status == 'processing':
             send_processing_notification.delay(order_id)
         
         elif new_status == 'shipped':
@@ -357,20 +356,10 @@ def auto_confirm_paid_orders():
         for order in orders_to_confirm:
             old_status = order.status
             order.status = 'confirmed'
+            order._history_notes = 'Auto-confirmed after payment'  # the post_save signal writes the history row
             order.save()
             
-            # Create status history
-            OrderStatusHistory.objects.create(
-                order=order,
-                old_status=old_status,
-                new_status='confirmed',
-                changed_by=None,
-                notes='Auto-confirmed after payment'
-            )
-            
-            # Send confirmation email
-            send_order_confirmation_email.delay(order.id)
-            
+            # No email here: the order confirmation was already sent when the order was placed
             confirmed_count += 1
         
         logger.info(f"Auto-confirmed {confirmed_count} orders")
@@ -385,6 +374,7 @@ def auto_confirm_paid_orders():
 def auto_cancel_unpaid_orders():
     """
     Automatically cancel orders that haven't been paid after 24 hours.
+    Cash on delivery orders are left alone: they are not due to be paid until they arrive.
     Runs daily via Celery Beat.
     
     Returns:
@@ -398,7 +388,7 @@ def auto_cancel_unpaid_orders():
             status='pending',
             payment_status__in=['pending', 'failed'],
             created_at__lt=cutoff_time
-        )
+        ).exclude(payment_method='OnDelivery')
         
         cancelled_count = 0
         
@@ -406,21 +396,8 @@ def auto_cancel_unpaid_orders():
             old_status = order.status
             order.status = 'cancelled'
             order.cancelled_at = timezone.now()
-            order.save()
-            
-            # Restock items
-            for item in order.items.all():
-                item.product.stock_quantity += item.quantity
-                item.product.save()
-            
-            # Create status history
-            OrderStatusHistory.objects.create(
-                order=order,
-                old_status=old_status,
-                new_status='cancelled',
-                changed_by=None,
-                notes='Auto-cancelled - payment not received within 24 hours'
-            )
+            order._history_notes = 'Auto-cancelled - payment not received within 24 hours'
+            order.save()  # the post_save signal writes the history row
             
             # Send cancellation email
             send_cancellation_notification_email.delay(
@@ -695,8 +672,11 @@ def generate_daily_order_report():
                 OrderItem.objects.filter(
                     order__created_at__date=today
                 ).values('product__name').annotate(
-                    quantity=Sum('quantity'),
-                    revenue=Sum(F('price') * F('quantity'))
+                    units_sold=Sum('quantity'),  # must not be named 'quantity': it would shadow the field in F('quantity') below
+                    revenue=Sum(
+                        F('price') * F('quantity'),
+                        output_field=DecimalField(max_digits=14, decimal_places=2)
+                    )
                 ).order_by('-revenue')[:5]
             ),
         }
@@ -719,7 +699,7 @@ Orders by Payment Method:
 {chr(10).join(f"  {method}: {count}" for method, count in report_data['by_payment_method'].items())}
 
 Top 5 Products:
-{chr(10).join(f"  {i+1}. {item['product__name']}: {item['quantity']} units (KSh {item['revenue']:,.2f})" for i, item in enumerate(report_data['top_products']))}
+{chr(10).join(f"  {i+1}. {item['product__name']}: {item['units_sold']} units (KSh {item['revenue']:,.2f})" for i, item in enumerate(report_data['top_products']))}
 
 Best regards,
 SoundWaveAudio Analytics System
@@ -762,6 +742,113 @@ def cleanup_old_order_data():
         logger.error(f"Failed to cleanup old data: {exc}", exc_info=True)
         raise
 
+@shared_task(bind=True, max_retries=3, default_retry_delay=60)
+def send_order_receipt_pdf_email(self, order_id):
+    """
+    Generate the order receipt PDF and email it to the customer as an attachment.
+ 
+    Triggered:
+      - Automatically on order confirmation (optionally, after send_order_confirmation_email)
+      - Manually via the admin "Email PDF receipt to customer" bulk action
+ 
+    Args:
+        order_id (int): Primary key of the Order instance.
+ 
+    Returns:
+        str: Success message.
+    """
+    try:
+        from .models import Order
+        from .order_pdf_report import build_order_pdf
+        from .tokens import generate_order_tracking_token
+ 
+        order = Order.objects.select_related(
+            'customer__user', 'billing_address', 'shipping_address',
+        ).prefetch_related(
+            'items__product',
+            'status_history__changed_by',
+        ).get(pk=order_id)
+ 
+        # ── Determine recipient ───────────────────────────────────────────────
+        if order.is_guest:
+            recipient = order.guest_email
+            first_name = order.guest_first_name or "there"
+        elif order.customer:
+            recipient = order.customer.user.email
+            first_name = order.customer.user.first_name or "there"
+        else:
+            logger.error(f"No recipient for order {order.order_number}")
+            return "No recipient found"
+ 
+        if not recipient:
+            logger.error(f"Empty recipient email for order {order.order_number}")
+            return "Empty recipient email"
+ 
+        # ── Build PDF ─────────────────────────────────────────────────────────
+        pdf_buffer = build_order_pdf(order)
+        pdf_bytes  = pdf_buffer.read()
+        filename   = f"Receipt_{order.order_number}.pdf"
+ 
+        # ── Build tracking URL ────────────────────────────────────────────────
+        token       = generate_order_tracking_token(order.order_number)
+        tracking_url = (
+            f"{FRONTEND_URL}/order/{order.order_number}?tracking_token={token}"
+        )
+ 
+        # ── Compose email ─────────────────────────────────────────────────────
+        subject = f"Your Receipt – Order {order.order_number} | SOUNDWAVEAUDIO"
+ 
+        context = {
+            'order':           order,
+            'first_name':      first_name,
+            'tracking_url':    tracking_url,
+            'token_expiry_days': 14,
+            'site_name':       getattr(settings, 'SITE_NAME',    'SoundWaveAudio'),
+            'site_url':        getattr(settings, 'SITE_URL',     'https://soundwaveaudio.co.ke'),
+            'support_email':   getattr(settings, 'SUPPORT_EMAIL','support@soundwaveaudio.com'),
+            'current_year':    timezone.now().year,
+        }
+ 
+        # Render the existing order_confirmation template as the email body
+        # (it already has all the order detail markup).
+        try:
+            html_body = render_to_string('emails/order_confirmation.html', context)
+            text_body = render_to_string('emails/order_confirmation.txt',  context)
+        except Exception as tmpl_err:
+            logger.warning(f"Template render failed, falling back to plain text: {tmpl_err}")
+            html_body = None
+            text_body = (
+                f"Hi {first_name},\n\n"
+                f"Please find your order receipt attached.\n\n"
+                f"Order: {order.order_number}\n"
+                f"Total: {order.currency} {order.total:,.2f}\n\n"
+                f"Track your order: {tracking_url}\n\n"
+                f"Thank you for shopping with {context['site_name']}!"
+            )
+ 
+        email = EmailMultiAlternatives(
+            subject=subject,
+            body=text_body,
+            from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@soundwaveaudio.com'),
+            to=[recipient],
+            reply_to=[getattr(settings, 'SUPPORT_EMAIL', 'support@soundwaveaudio.com')],
+        )
+        if html_body:
+            email.attach_alternative(html_body, 'text/html')
+ 
+        # Attach the PDF receipt
+        email.attach(filename, pdf_bytes, 'application/pdf')
+ 
+        email.send(fail_silently=False)
+ 
+        logger.info(
+            f"✅ PDF receipt emailed for order {order.order_number} to {recipient}"
+        )
+        return f"PDF receipt sent for order {order.order_number} to {recipient}"
+ 
+    except Exception as exc:
+        logger.error(f"❌ Failed to send PDF receipt for order {order_id}: {exc}", exc_info=True)
+        raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
 
 # ============================================================================
 # SCHEDULED TASK CONFIGURATIONS

@@ -1,0 +1,457 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block title %}Orders Reports Dashboard{% endblock %}
+
+{% block extrastyle %}
+<style>
+  /* ── Layout ─────────────────────────────────────── */
+  .report-wrap   { padding: 16px; }
+  @media(min-width:600px){ .report-wrap { padding: 20px 24px; } }
+
+  .report-header {
+    display:flex; align-items:flex-start; justify-content:space-between;
+    flex-direction:column; gap:12px; margin-bottom:20px;
+  }
+  @media(min-width:700px){
+    .report-header { flex-direction:row; align-items:center; }
+  }
+  .report-header h1 { margin:0; font-size:1.3rem; }
+  @media(min-width:600px){ .report-header h1 { font-size:1.6rem; } }
+
+  /* ── Date filter bar ────────────────────────────── */
+  .date-filter   { display:flex; align-items:center; gap:8px; flex-wrap:wrap; width:100%; }
+  @media(min-width:700px){ .date-filter { width:auto; } }
+  .date-filter input[type="date"] {
+    border:1px solid #ccc; border-radius:6px; padding:6px 10px;
+    font-size:.85rem; flex:1; min-width:120px;
+  }
+  .date-filter label { font-size:.85rem; font-weight:600; white-space:nowrap; }
+
+  .btn         { display:inline-block; padding:7px 16px; border-radius:6px;
+                 font-size:.85rem; font-weight:600; text-decoration:none;
+                 cursor:pointer; border:none; white-space:nowrap; }
+  .btn-primary { background:#417690; color:#fff; }
+  .btn-success { background:#28a745; color:#fff; }
+  .btn-info    { background:#17a2b8; color:#fff; }
+  .btn:hover   { opacity:.88; }
+
+  /* ── KPI cards ──────────────────────────────────── */
+  .kpi-grid {
+    display:grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap:12px; margin-bottom:20px;
+  }
+  @media(min-width:480px){ .kpi-grid { grid-template-columns: repeat(2,1fr); } }
+  @media(min-width:700px){ .kpi-grid { grid-template-columns: repeat(3,1fr); } }
+  @media(min-width:1000px){ .kpi-grid { grid-template-columns: repeat(4,1fr); } }
+
+  .kpi-card {
+    background:#fff; border:1px solid #e0e0e0; border-radius:10px;
+    padding:14px 16px; box-shadow:0 1px 4px rgba(0,0,0,.06);
+  }
+  .kpi-card .label {
+    font-size:.7rem; text-transform:uppercase; color:#888;
+    letter-spacing:.05em; margin-bottom:6px;
+  }
+  .kpi-card .value { font-size:1.25rem; font-weight:700; color:#222; word-break:break-word; }
+  @media(min-width:480px){ .kpi-card .value { font-size:1.5rem; } }
+  .kpi-card .change { font-size:.75rem; margin-top:4px; }
+  .up   { color:#28a745; }
+  .down { color:#dc3545; }
+
+  /* ── Section ────────────────────────────────────── */
+  .section {
+    background:#fff; border:1px solid #e0e0e0; border-radius:10px;
+    padding:16px; margin-bottom:20px;
+    box-shadow:0 1px 4px rgba(0,0,0,.06); overflow:hidden;
+  }
+  @media(min-width:600px){ .section { padding:20px 24px; } }
+  .section h2 {
+    margin:0 0 14px; font-size:.95rem;
+    border-bottom:2px solid #417690; padding-bottom:8px; color:#333;
+  }
+  @media(min-width:600px){ .section h2 { font-size:1.05rem; } }
+
+  /* ── Scrollable table wrapper ───────────────────── */
+  .table-wrap { width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+
+  /* ── Tables ─────────────────────────────────────── */
+  .report-table { width:100%; border-collapse:collapse; font-size:.8rem; }
+  @media(min-width:600px){ .report-table { font-size:.85rem; } }
+  .report-table th {
+    background:#417690; color:#fff; padding:8px 10px;
+    text-align:left; white-space:nowrap;
+  }
+  .report-table td { padding:7px 10px; border-bottom:1px solid #f0f0f0; }
+  .report-table tr:last-child td { border-bottom:none; }
+  .report-table tr:hover td { background:#f8f9fa; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+  /* ── Status badge ───────────────────────────────── */
+  .badge { display:inline-block; padding:2px 9px; border-radius:12px;
+           font-size:.75rem; font-weight:600; color:#fff; }
+  .badge-green  { background:#28a745; }
+  .badge-blue   { background:#007bff; }
+  .badge-orange { background:#fd7e14; }
+  .badge-red    { background:#dc3545; }
+  .badge-grey   { background:#6c757d; }
+
+  /* ── Two-column layout ──────────────────────────── */
+  .two-col { display:grid; grid-template-columns:1fr; gap:20px; }
+  @media(min-width:800px){ .two-col { grid-template-columns:1fr 1fr; } }
+
+  /* ── Funnel bar ─────────────────────────────────── */
+  .funnel-bar-bg  { background:#f0f0f0; border-radius:4px; overflow:hidden;
+                    height:14px; min-width:50px; }
+  .funnel-bar-fg  { height:100%; background:#417690; border-radius:4px;
+                    transition:width .4s; }
+
+  /* ── PDF download strip ─────────────────────────── */
+  .dl-strip { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:20px; }
+  .dl-strip .btn { flex:1 1 auto; text-align:center; }
+  @media(min-width:500px){ .dl-strip .btn { flex:none; } }
+
+  /* ── Live status flex ───────────────────────────── */
+  .live-status-wrap { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; }
+  @media(min-width:480px){ .live-status-wrap { grid-template-columns:repeat(3,1fr); } }
+  @media(min-width:700px){ .live-status-wrap { grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); } }
+</style>
+
+{# ── Django template filter for comma-formatted KES ─────────────────────── #}
+{# We use a JS post-render pass to add commas to any raw numeric KES values  #}
+{% endblock %}
+
+{% block content %}
+<div class="report-wrap">
+
+  <!-- ── Header ──────────────────────────────────────────────────────────── -->
+  <div class="report-header">
+    <h1>📊 Orders Reports Dashboard</h1>
+    <form method="get" class="date-filter">
+      <label>From</label>
+      <input type="date" name="start" value="{{ start_date|date:'Y-m-d' }}">
+      <label>To</label>
+      <input type="date" name="end"   value="{{ end_date|date:'Y-m-d' }}">
+      <button type="submit" class="btn btn-primary">Apply</button>
+    </form>
+  </div>
+
+  <!-- ── PDF download strip ──────────────────────────────────────────────── -->
+  <div class="dl-strip">
+    <a href="{{ sales_pdf_url }}"  class="btn btn-success">⬇ Sales &amp; Ops PDF</a>
+    <a href="{{ branch_pdf_url }}" class="btn btn-info">⬇ Branch &amp; Delivery PDF</a>
+  </div>
+
+  <!-- ── KPI Cards ───────────────────────────────────────────────────────── -->
+  <div class="kpi-grid">
+    {% with c=kpis.current ch=kpis.change %}
+    <div class="kpi-card">
+      <div class="label">Revenue</div>
+      <div class="value kes-val">KES {{ c.revenue|floatformat:0 }}</div>
+      <div class="change {% if ch.revenue_pct >= 0 %}up{% else %}down{% endif %}">
+        {% if ch.revenue_pct %}{% if ch.revenue_pct >= 0 %}▲{% else %}▼{% endif %} {{ ch.revenue_pct|floatformat:1 }}% vs prev{% else %}—{% endif %}
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Orders</div>
+      <div class="value">{{ c.orders }}</div>
+      <div class="change {% if ch.orders_pct >= 0 %}up{% else %}down{% endif %}">
+        {% if ch.orders_pct %}{% if ch.orders_pct >= 0 %}▲{% else %}▼{% endif %} {{ ch.orders_pct|floatformat:1 }}%{% else %}—{% endif %}
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Avg Order Value</div>
+      <div class="value kes-val">KES {{ c.avg_order_value|floatformat:0 }}</div>
+      <div class="change {% if ch.aov_pct >= 0 %}up{% else %}down{% endif %}">
+        {% if ch.aov_pct %}{% if ch.aov_pct >= 0 %}▲{% else %}▼{% endif %} {{ ch.aov_pct|floatformat:1 }}%{% else %}—{% endif %}
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Gross Profit</div>
+      <div class="value kes-val">KES {{ profit.gross_profit|floatformat:0 }}</div>
+      <div class="change {% if profit.gross_margin_pct >= 30 %}up{% else %}down{% endif %}">
+        {{ profit.gross_margin_pct|floatformat:1 }}% margin
+        {% if profit.estimated_cogs %}<span style="color:#fd7e14"> (est.)</span>{% endif %}
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Paid Orders</div>
+      <div class="value">{{ c.paid_orders }}</div>
+      <div class="change">of {{ c.orders }} total</div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Payment Failure</div>
+      <div class="value {% if c.payment_failure_rate >= 5 %}down{% else %}up{% endif %}">
+        {{ c.payment_failure_rate|floatformat:1 }}%
+      </div>
+      <div class="change down kes-val">KES {{ pay_fail.lost_revenue|floatformat:0 }} lost</div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">On-Time Delivery</div>
+      <div class="value {% if delivery.on_time_rate_pct >= 80 %}up{% else %}down{% endif %}">
+        {{ delivery.on_time_rate_pct|floatformat:1 }}%
+      </div>
+      <div class="change">Avg {{ delivery.avg_transit_days|default:"—" }} days</div>
+    </div>
+    <div class="kpi-card">
+      <div class="label">Returns</div>
+      <div class="value">{{ c.return_count }}</div>
+      <div class="change {% if c.return_count == 0 %}up{% else %}down{% endif %}">
+        this period
+      </div>
+    </div>
+    {% endwith %}
+  </div>
+
+  <!-- ── Live Status Breakdown ───────────────────────────────────────────── -->
+  <div class="section">
+    <h2>Live Order Status (all time)</h2>
+    <div class="live-status-wrap">
+      {% for status, count in kpis.live_status.items %}
+      <div class="kpi-card" style="padding:12px 14px;">
+        <div class="label">{{ status|title }}</div>
+        <div class="value" style="font-size:1.2rem;">{{ count }}</div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- ── Two-column: Profit Summary + Delivery Overview ─────────────────── -->
+  <div class="two-col">
+
+    <div class="section">
+      <h2>Profit Summary</h2>
+      {% if profit.estimated_cogs %}
+      <p style="font-size:.8rem;color:#fd7e14;margin:0 0 12px;">
+        ⚠ COGS estimated at 60% — add <code>cost_price</code> to OrderItem for real margins.
+      </p>
+      {% endif %}
+      <div class="table-wrap">
+      <table class="report-table">
+        <tr><td>Revenue</td>         <td class="num kes-val">KES {{ profit.revenue|floatformat:2 }}</td></tr>
+        <tr><td>Cost of Goods</td>   <td class="num kes-val">KES {{ profit.cogs|floatformat:2 }}</td></tr>
+        <tr><td><strong>Gross Profit</strong></td>
+                                     <td class="num kes-val"><strong>KES {{ profit.gross_profit|floatformat:2 }}</strong></td></tr>
+        <tr><td>Gross Margin</td>    <td class="num">{{ profit.gross_margin_pct|floatformat:2 }}%</td></tr>
+        <tr><td>Shipping Revenue</td><td class="num kes-val">KES {{ profit.shipping_revenue|floatformat:2 }}</td></tr>
+        <tr><td>Discounts Given</td> <td class="num kes-val">KES {{ profit.discounts_given|floatformat:2 }}</td></tr>
+        <tr><td>Tax Collected</td>   <td class="num kes-val">KES {{ profit.tax_collected|floatformat:2 }}</td></tr>
+        <tr><td>Units Sold</td>      <td class="num">{{ profit.total_units_sold }}</td></tr>
+      </table>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Delivery Overview</h2>
+      <div class="table-wrap">
+      <table class="report-table">
+        <tr><td>Total Shipped</td>   <td class="num">{{ delivery.total_shipped }}</td></tr>
+        <tr><td>Total Delivered</td> <td class="num">{{ delivery.total_delivered }}</td></tr>
+        <tr><td>Delivery Rate</td>   <td class="num">{{ delivery.delivery_rate_pct|floatformat:1 }}%</td></tr>
+        <tr><td>On-Time</td>         <td class="num">{{ delivery.on_time_count }} ({{ delivery.on_time_rate_pct|floatformat:1 }}%)</td></tr>
+        <tr><td>Avg Transit Days</td><td class="num">{{ delivery.avg_transit_days|default:"—" }}</td></tr>
+        <tr><td>Median Transit</td>  <td class="num">{{ delivery.median_transit_days|default:"—" }}</td></tr>
+        <tr><td>SLA Window</td>      <td class="num">{{ delivery.sla_days }} days</td></tr>
+        <tr><td>Overdue</td>         <td class="num {% if delivery.overdue_count > 0 %}down{% else %}up{% endif %}">
+          {{ delivery.overdue_count|default:"0" }}</td></tr>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Conversion Funnel ───────────────────────────────────────────────── -->
+  <div class="section">
+    <h2>Conversion Funnel</h2>
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr>
+        <th>Stage</th><th class="num">Count</th>
+        <th class="num">Reached %</th><th class="num">Drop-off %</th>
+        <th style="min-width:100px;">Visual</th>
+      </tr></thead>
+      <tbody>
+        {% for row in funnel %}
+        <tr>
+          <td style="white-space:nowrap;">{{ row.stage|title }}</td>
+          <td class="num">{{ row.count }}</td>
+          <td class="num">{{ row.conversion_pct|floatformat:1 }}%</td>
+          <td class="num {% if row.drop_off_pct > 30 %}down{% endif %}">
+            {{ row.drop_off_pct|floatformat:1 }}%
+          </td>
+          <td>
+            <div class="funnel-bar-bg">
+              <div class="funnel-bar-fg" style="width:{{ row.conversion_pct|floatformat:0 }}%"></div>
+            </div>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" style="color:#888;padding:12px;">No funnel data for this period.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <!-- ── Payment Failures + Carriers ────────────────────────────────────── -->
+  <div class="two-col">
+    <div class="section">
+      <h2>Payment Failure Analysis</h2>
+      <div class="table-wrap">
+      <table class="report-table">
+        <tr><td>Total Orders</td>   <td class="num">{{ pay_fail.total_orders }}</td></tr>
+        <tr><td>Failed Payments</td><td class="num down">{{ pay_fail.failed_count }}</td></tr>
+        <tr><td>Failure Rate</td>   <td class="num {% if pay_fail.failure_rate_pct >= 5 %}down{% else %}up{% endif %}">
+          {{ pay_fail.failure_rate_pct|floatformat:2 }}%</td></tr>
+        <tr><td>Lost Revenue</td>   <td class="num down kes-val">KES {{ pay_fail.lost_revenue|floatformat:2 }}</td></tr>
+      </table>
+      {% if pay_fail.by_method %}
+      <table class="report-table" style="margin-top:12px;">
+        <thead><tr><th>Method</th><th class="num">Failures</th><th class="num">Lost (KES)</th></tr></thead>
+        <tbody>
+          {% for m in pay_fail.by_method %}
+          <tr>
+            <td>{{ m.payment_method|default:"—" }}</td>
+            <td class="num">{{ m.count }}</td>
+            <td class="num down kes-val">{{ m.lost_revenue|floatformat:0 }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Delivery by Carrier</h2>
+      <div class="table-wrap">
+      <table class="report-table">
+        <thead><tr>
+          <th>Carrier</th><th class="num">Shipped</th>
+          <th class="num">Delivered</th><th class="num">Del.%</th>
+          <th class="num">Cancelled</th>
+        </tr></thead>
+        <tbody>
+          {% for r in carriers %}
+          <tr>
+            <td style="white-space:nowrap;">{{ r.carrier|default:"—" }}</td>
+            <td class="num">{{ r.shipped }}</td>
+            <td class="num">{{ r.delivered }}</td>
+            <td class="num">{{ r.delivery_rate_pct|floatformat:1 }}%</td>
+            <td class="num">{{ r.cancelled }}</td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="5" style="color:#888;">No carrier data for this period.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Top Products ────────────────────────────────────────────────────── -->
+  <div class="section">
+    <h2>Top 10 Products by Revenue</h2>
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr>
+        <th>Product</th><th>SKU</th>
+        <th class="num">Qty</th><th class="num">Revenue (KES)</th><th class="num">Avg Price</th>
+      </tr></thead>
+      <tbody>
+        {% for p in products %}
+        <tr>
+          <td>{{ p.product__name|default:"—" }}</td>
+          <td style="color:#888;font-size:.78rem;white-space:nowrap;">{{ p.product__sku|default:"" }}</td>
+          <td class="num">{{ p.total_quantity }}</td>
+          <td class="num kes-val">{{ p.total_revenue|floatformat:0 }}</td>
+          <td class="num kes-val">{{ p.avg_price|floatformat:0 }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" style="color:#888;">No product data for this period.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <!-- ── Branch Performance ──────────────────────────────────────────────── -->
+  <div class="section">
+    <h2>Top 10 Branch Performance</h2>
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr>
+        <th>Branch</th><th>Carrier</th>
+        <th class="num">Orders</th><th class="num">Delivered</th>
+        <th class="num">Del.%</th><th class="num">Revenue (KES)</th>
+        <th class="num">Avg Order</th>
+      </tr></thead>
+      <tbody>
+        {% for b in branches %}
+        <tr>
+          <td style="white-space:nowrap;">{{ b.branch }}</td>
+          <td style="white-space:nowrap;">{{ b.carrier }}</td>
+          <td class="num">{{ b.order_count }}</td>
+          <td class="num">{{ b.delivered }}</td>
+          <td class="num {% if b.delivery_rate_pct < 60 %}down{% endif %}">
+            {{ b.delivery_rate_pct|floatformat:1 }}%
+          </td>
+          <td class="num kes-val">{{ b.total_revenue|floatformat:0 }}</td>
+          <td class="num kes-val">{{ b.avg_order_value|floatformat:0 }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" style="color:#888;">No branch data for this period.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <!-- ── Daily Sales ─────────────────────────────────────────────────────── -->
+  <div class="section">
+    <h2>Daily Sales (last 14 days)</h2>
+    <div class="table-wrap">
+    <table class="report-table">
+      <thead><tr>
+        <th>Date</th><th class="num">Revenue (KES)</th>
+        <th class="num">Orders</th><th class="num">Avg Value</th>
+        <th class="num">Paid</th><th class="num">Cancelled</th>
+      </tr></thead>
+      <tbody>
+        {% for r in sales_rows %}
+        <tr>
+          <td style="white-space:nowrap;">{{ r.date }}</td>
+          <td class="num kes-val">{{ r.total_sales|floatformat:0 }}</td>
+          <td class="num">{{ r.order_count }}</td>
+          <td class="num kes-val">{{ r.avg_order_value|floatformat:0 }}</td>
+          <td class="num up">{{ r.paid_orders|default:"—" }}</td>
+          <td class="num {% if r.cancelled_orders %}down{% endif %}">
+            {{ r.cancelled_orders|default:"—" }}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" style="color:#888;">No sales data for this period.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+</div>
+
+{# ── KES comma formatter ──────────────────────────────────────────────────── #}
+<script>
+(function(){
+  function fmtKes(text){
+    // Match optional "KES " prefix followed by a number (with optional decimals)
+    return text.replace(/(KES\s*)?([\d]+)(\.\d+)?/g, function(_, prefix, intPart, dec){
+      var formatted = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return (prefix || '') + formatted + (dec || '');
+    });
+  }
+  document.querySelectorAll('.kes-val').forEach(function(el){
+    el.textContent = fmtKes(el.textContent);
+  });
+})();
+</script>
+{% endblock %}

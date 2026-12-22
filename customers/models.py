@@ -42,6 +42,14 @@ class Address(models.Model):
     class Meta:
         verbose_name_plural = 'Addresses'
 
+    def save(self, *args, **kwargs):
+        # Only one default address per customer and address type
+        if self.is_default:
+            Address.objects.filter(
+                customer=self.customer, address_type=self.address_type, is_default=True
+            ).exclude(pk=self.pk).update(is_default=False)
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.customer.user.email} - {self.address_type} - {self.county}"
 

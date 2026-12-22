@@ -1506,6 +1506,8 @@ def sync_product_stock_from_warehouses():
     Returns:
         str: Success message with count
     """
+    from products.signals import create_initial_warehouse_stock
+
     try:
         products = Product.objects.all()
         updated_count = 0
@@ -1514,11 +1516,16 @@ def sync_product_stock_from_warehouses():
             # Calculate total across all warehouses
             total_stock = WarehouseStock.objects.filter(
                 product=product
-            ).aggregate(total=Sum('quantity'))['total'] or 0
+            ).aggregate(total=Sum('quantity'))['total']
+            
+            if total_stock is None:
+                # No warehouse rows: nothing to sync FROM. Writing 0 here would wipe the product's stock,
+                # so seed the warehouse from the product instead.
+                create_initial_warehouse_stock(product)
+                continue
             
             if product.stock_quantity != total_stock:
-                product.stock_quantity = total_stock
-                product.save(update_fields=['stock_quantity'])
+                product.set_stock_from_warehouses(total_stock)
                 updated_count += 1
         
         logger.info(f"Synced stock for {updated_count} products")

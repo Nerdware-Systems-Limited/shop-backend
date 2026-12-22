@@ -40,7 +40,7 @@ class MpesaTransactionListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'transaction_id', 'checkout_request_id',
             'mpesa_receipt_number', 'transaction_type', 'transaction_type_display',
-            'status', 'status_display', 'phone_number', 'amount',
+            'status', 'status_display', 'phone_number', 'amount', 'result_desc',
             'order_number', 'customer_email', 'initiated_at', 'completed_at'
         ]
 
@@ -179,6 +179,7 @@ class InitiatePaymentSerializer(serializers.Serializer):
     
     order_id = serializers.IntegerField(required=True)
     phone_number = serializers.CharField(required=True, max_length=20)
+    tracking_token = serializers.CharField(required=False, allow_blank=True, write_only=True)
     
     def validate_phone_number(self, value):
         """Validate and format phone number"""

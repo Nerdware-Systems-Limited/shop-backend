@@ -225,7 +225,7 @@ class KenyanAddressAPITests(APITestCase):
         response = self.client.post(url, data, format='json')
         
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('county', response.data)
+        self.assertIn('county', response.data['details'])
     
     def test_create_address_with_non_kenyan_country_fails(self):
         """Test API rejects non-Kenyan addresses"""
@@ -236,7 +236,7 @@ class KenyanAddressAPITests(APITestCase):
         response = self.client.post(url, data, format='json')
         
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('country', response.data)
+        self.assertIn('country', response.data['details'])
     
     def test_update_address_kenyan_fields_api(self):
         """Test API address update with Kenyan fields"""
@@ -291,10 +291,11 @@ class KenyanAddressAPITests(APITestCase):
         response = self.client.get(url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 2)
+        results = response.data['results'] if isinstance(response.data, dict) else response.data
+        self.assertEqual(len(results), 2)
         
         # Verify Kenyan fields are present in response
-        for address in response.data:
+        for address in results:
             self.assertIn('county', address)
             self.assertIn('subcounty', address)
             self.assertIn('ward', address)
@@ -576,6 +577,7 @@ class KenyanAddressPerformanceTests(TestCase):
                 subcounty='Subcounty 1',
                 ward='Ward 1'
             )
+            filtered.count()  # querysets are lazy: evaluate inside the assertNumQueries block
     
     def test_address_related_queries_performance(self):
         """Test performance of related queries with Kenyan addresses"""

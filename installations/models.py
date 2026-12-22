@@ -130,15 +130,21 @@ class InstallationJob(models.Model):
     def total_cost(self):
         return max(Decimal('0.00'), self.parts_cost + self.labour_cost - self.discount)
 
+    def images_of_type(self, image_type):
+        """Filters in Python so that prefetched images are reused instead of queried again."""
+        return [image for image in self.images.all() if image.image_type == image_type]
+
+    def _primary_image(self, image_type):
+        images = self.images_of_type(image_type)
+        return next((image for image in images if image.is_primary), images[0] if images else None)
+
     @property
     def primary_before_image(self):
-        return self.images.filter(image_type='before', is_primary=True).first() \
-               or self.images.filter(image_type='before').first()
+        return self._primary_image('before')
 
     @property
     def primary_after_image(self):
-        return self.images.filter(image_type='after', is_primary=True).first() \
-               or self.images.filter(image_type='after').first()
+        return self._primary_image('after')
 
     @property
     def effective_meta_title(self):

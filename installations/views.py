@@ -49,13 +49,16 @@ class InstallationJobViewSet(viewsets.ModelViewSet):
     ordering = ['-job_date']
     pagination_class = StandardResultsSetPagination
 
-    # print("hey i work here")
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not request.user.is_staff:  # searching by customer would reveal who had work done
+            self.search_fields = [f for f in type(self).search_fields if not f.startswith('customer_')]
 
     def get_queryset(self):
         qs = InstallationJob.objects.select_related('vehicle_make').prefetch_related(
             Prefetch(
                 'images',
-                queryset=InstallationImage.objects.order_by('image_type', 'order')
+                queryset=InstallationImage.objects.order_by('image_type', 'order', 'created_at')
             ),
             Prefetch(
                 'installed_items',
@@ -111,7 +114,7 @@ class InstallationJobViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='upload-images',
             parser_classes=[MultiPartParser, FormParser])
-    def upload_images(self, request, pk=None):
+    def upload_images(self, request, slug=None):
         """
         Upload one or more images to a job.
         Accepts: image_type (before/after/in_progress/detail), images[]
@@ -147,7 +150,7 @@ class InstallationJobViewSet(viewsets.ModelViewSet):
         )
 
     @action(detail=True, methods=['get'], url_path='items')
-    def items(self, request, pk=None):
+    def items(self, request, slug=None):
         """List all installed items for a job"""
         job = self.get_object()
         items = job.installed_items.select_related('product').order_by('order', 'category')
@@ -155,10 +158,10 @@ class InstallationJobViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
     @action(detail=True, methods=['post'], url_path='add-item')
-    def add_item(self, request, pk=None):
+    def add_item(self, request, slug=None):
         """Add a single item to an existing job"""
         job = self.get_object()
-        serializer = InstalledItemSerializer(data=request.data)
+        serializer = InstalledItemSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
             serializer.save(job=job)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -171,6 +174,10 @@ class InstallationImageViewSet(viewsets.ModelViewSet):
     serializer_class = InstallationImageSerializer
     permission_classes = [IsAdminOrReadOnly]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return qs if self.request.user.is_staff else qs.filter(job__is_public=True)
 
     @action(detail=True, methods=['post'], url_path='set-primary')
     def set_primary(self, request, pk=None):
@@ -193,3 +200,7 @@ class InstalledItemViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     search_fields = ['name', 'notes']
     filterset_fields = ['job', 'category', 'product']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        return qs if self.request.user.is_staff else qs.filter(job__is_public=True)

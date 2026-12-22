@@ -1,15 +1,20 @@
+from django.db import transaction as db_transaction
 from rest_framework import serializers
 from django.contrib.auth.models import User
 from decimal import Decimal
+from .pricing import shipping_for, tax_for
 from .models import (
     Order, OrderItem, OrderStatusHistory, ShippingMethod, 
-    OrderReturn, ReturnItem, OrderNote
+    OrderReturn, ReturnItem, OrderNote, ShippingBranch
 )
 from customers.serializers import AddressSerializer, CustomerSerializer
 from products.serializers import ProductListSerializer
 from products.models import Product
 from customers.models import Address, Customer
 import uuid
+from django.conf import settings
+from django.utils import timezone
+from datetime import timedelta
 
 
 class OrderItemSerializer(serializers.ModelSerializer):
@@ -111,7 +116,7 @@ class OrderListSerializer(serializers.ModelSerializer):
         model = Order
         fields = [
             'id', 'order_number', 'customer', 'customer_name', 'customer_email',
-            'status', 'status_display', 'payment_status', 'payment_status_display',
+            'status', 'status_display', 'payment_status', 'payment_status_display', 'payment_method',
             'subtotal', 'tax_amount', 'shipping_cost', 'discount_amount', 'total',
             'currency', 'items_count', 'shipping_address_summary',
             'tracking_number', 'carrier', 'estimated_delivery',
@@ -234,6 +239,12 @@ class OrderCreateSerializer(serializers.ModelSerializer):
         allow_null=True,
         allow_blank=True,
     )
+    shipping_branch_id = serializers.PrimaryKeyRelatedField(
+        queryset=ShippingBranch.objects.filter(is_active=True),
+        write_only=True,
+        required=False,
+        allow_null=True,
+    )
     # Inline address objects sent by the frontend for guest / new addresses
     shipping_address = serializers.JSONField(write_only=True, required=False, allow_null=True)
     billing_address = serializers.JSONField(write_only=True, required=False, allow_null=True)
@@ -246,7 +257,7 @@ class OrderCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Order
         fields = [
-            'items', 'shipping_method_id', 'use_default_address',
+            'items', 'shipping_method_id','shipping_branch_id', 'use_default_address',
             'billing_address_id', 'shipping_address_id',
             'shipping_address', 'billing_address',
             'customer_notes', 'is_gift', 'gift_message',
@@ -273,9 +284,12 @@ class OrderCreateSerializer(serializers.ModelSerializer):
         validated_items = []
         
         for item in value:
-            if 'product_id' not in item or 'quantity' not in item:
+            if not isinstance(item, dict) or 'product_id' not in item or 'quantity' not in item:
                 raise serializers.ValidationError("Each item must have product_id and quantity")
-            
+
+            if isinstance(item['quantity'], bool) or not isinstance(item['quantity'], int):
+                raise serializers.ValidationError("Quantity must be an integer")
+
             if item['quantity'] < 1:
                 raise serializers.ValidationError("Quantity must be at least 1")
             
@@ -301,10 +315,30 @@ class OrderCreateSerializer(serializers.ModelSerializer):
         return validated_items
     
     def create(self, validated_data):
+        """Create the order atomically, re-checking stock under a row lock to prevent overselling."""
+        with db_transaction.atomic():
+            items = validated_data['items']
+            locked = {
+                p.pk: p for p in
+                Product.objects.select_for_update().filter(pk__in=[i['product'].pk for i in items]).order_by('pk')
+            }
+            requested = {}
+            for item in items:
+                requested[item['product'].pk] = requested.get(item['product'].pk, 0) + item['quantity']
+            for pk, qty in requested.items():
+                if locked[pk].stock_quantity < qty:
+                    raise serializers.ValidationError(
+                        {"items": f"Insufficient stock for {locked[pk].name}. Available: {locked[pk].stock_quantity}"}
+                    )
+            for item in items:
+                item['product'] = locked[item['product'].pk]
+            return self._create_order(validated_data)
+
+    def _create_order(self, validated_data):
         request = self.context['request']
-        print(request)
         items_data = validated_data.pop('items')
         shipping_method = validated_data.pop('shipping_method_id', None)
+        shipping_branch = validated_data.pop('shipping_branch_id', None)
         use_default_address = validated_data.pop('use_default_address', True)
         billing_address_id_raw = validated_data.pop('billing_address_id', None)
         shipping_address_id_raw = validated_data.pop('shipping_address_id', None)
@@ -440,24 +474,22 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             price = product.final_price
             subtotal += price * quantity
         
-        # Calculate shipping
-        shipping_cost = Decimal('0')
+        # Shipping and tax (same rules as the checkout quote, see orders/pricing.py)
+        lines = [(item['product'], item['quantity']) for item in items_data]
+        shipping_cost = shipping_for(lines, subtotal, shipping_method, shipping_branch)
         shipping_name = ''
         carrier_name = ''
-        
+        estimated_delivery = None
+
         if shipping_method:
-            shipping_cost = shipping_method.cost
             shipping_name = shipping_method.name
             carrier_name = shipping_method.carrier
-            
-            # Check for free shipping threshold
-            if (shipping_method.free_shipping_threshold and 
-                subtotal >= shipping_method.free_shipping_threshold):
-                shipping_cost = Decimal('0')
+
+            # Estimated delivery — branch doesn't have its own days, use method range
+            days = shipping_method.estimated_days_max or shipping_method.estimated_days_min or 7
+            estimated_delivery = timezone.now() + timedelta(days=days)
         
-        # Calculate tax
-        tax_rate = Decimal('10.0')
-        tax_amount = subtotal * (tax_rate / 100)
+        tax_rate, tax_amount = tax_for(subtotal)
         
         # Calculate total
         total = subtotal + tax_amount + shipping_cost
@@ -469,12 +501,14 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             pass
         
         total -= discount_amount
+        # print(shipping_branch)
         
         # Create order
         order = Order.objects.create(
             customer=customer,
             billing_address=billing_address,
             shipping_address=shipping_address,
+            shipping_branch=shipping_branch,
             subtotal=subtotal,
             tax_amount=tax_amount,
             tax_rate=tax_rate,
@@ -483,6 +517,7 @@ class OrderCreateSerializer(serializers.ModelSerializer):
             total=total,
             shipping_method=shipping_name,
             carrier=carrier_name,
+            estimated_delivery=estimated_delivery,
             payment_method=validated_data.get('payment_method', ''),
             customer_notes=validated_data.get('customer_notes', ''),
             is_gift=validated_data.get('is_gift', False),
@@ -515,19 +550,26 @@ class OrderCreateSerializer(serializers.ModelSerializer):
                 tax_rate=tax_rate,
             )
             
-            # Update product stock
+            # Update product stock (row is locked by create())
             product.stock_quantity -= quantity
             product.save()
         
         # Create initial status history
-        OrderStatusHistory.objects.create(
-            order=order,
-            old_status='',
-            new_status='pending',
+        # The post_save signal already wrote the 'Order created' row; add who/where to it
+        # rather than creating a duplicate.
+        enriched = OrderStatusHistory.objects.filter(order=order, old_status='').update(
             changed_by=request.user if request.user.is_authenticated else None,
             ip_address=request.META.get('REMOTE_ADDR'),
-            notes='Order created'
         )
+        if not enriched:
+            OrderStatusHistory.objects.create(
+                order=order,
+                old_status='',
+                new_status='pending',
+                changed_by=request.user if request.user.is_authenticated else None,
+                ip_address=request.META.get('REMOTE_ADDR'),
+                notes='Order created'
+            )
         
         return order
 
@@ -539,6 +581,11 @@ class OrderUpdateSerializer(serializers.ModelSerializer):
             'carrier', 'shipped_date', 'delivered_date', 'admin_notes'
         ]
         read_only_fields = ['order_number', 'customer', 'total']
+
+    def validate_status(self, value):
+        if self.instance and not Order.transition_allowed(self.instance.status, value):
+            raise serializers.ValidationError(f'A {self.instance.status} order cannot be changed to {value}.')
+        return value
 
 
 class OrderCancelSerializer(serializers.Serializer):
@@ -622,9 +669,39 @@ class ReturnCreateSerializer(serializers.Serializer):
         days_since_delivery = (timezone.now() - order.delivered_date).days
         if days_since_delivery > 30:
             raise serializers.ValidationError("Return window (30 days) has expired")
-        
-        return data
 
+        # Only the order's owner (or staff) may return it
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or not (user.is_staff or order.customer.user_id == user.id):
+            raise serializers.ValidationError("You can only create returns for your own orders")
+
+        # Each line must belong to this order and not exceed the quantity bought
+        order_items = {oi.id: oi for oi in order.items.all()}
+        for item in data['items']:
+            order_item = order_items.get(item['order_item_id'])
+            if order_item is None:
+                raise serializers.ValidationError(f"Order item {item['order_item_id']} does not belong to this order")
+            qty = item['quantity']
+            if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= order_item.quantity:
+                raise serializers.ValidationError(
+                    f"Return quantity for item {order_item.id} must be between 1 and {order_item.quantity}"
+                )
+
+        return data
+class ShippingBranchSerializer(serializers.ModelSerializer):
+    total_cost = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ShippingBranch
+        fields = [
+            'id', 'branch', 'rate', 'fuel_surcharge', 'vat',
+            'total', 'excess_per_kg', 'phone', 'email', 'total_cost'
+        ]
+
+    def get_total_cost(self, obj):
+        # Will be overridden by view when weight is known
+        return obj.total
 
 class ShippingQuoteSerializer(serializers.Serializer):
     shipping_method_id = serializers.PrimaryKeyRelatedField(
@@ -633,6 +710,7 @@ class ShippingQuoteSerializer(serializers.Serializer):
     items = serializers.JSONField()
     country = serializers.CharField(max_length=100)
     postal_code = serializers.CharField(max_length=20)
+    address = serializers.JSONField(required=False, allow_null=True)
     
     def validate_items(self, value):
         if not value or not isinstance(value, list):
