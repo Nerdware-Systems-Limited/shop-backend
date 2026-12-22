@@ -37,3 +37,6 @@ var/
 firebase-credentials*.json
 *.dump
 *.sql
+
+celerybeat-schedule*
+logs/
